@@ -6,7 +6,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { registerTeachIpc } from "./teach";
-import { handlers, sent, setOnSend } from "../../test/electron-stub";
+import { openLinksOutside } from "./links";
+import { handlers, opened, sent, setOnSend } from "../../test/electron-stub";
 
 let pass = 0, fail = 0;
 const ok = (cond: boolean, label: string, detail = "") => {
@@ -67,6 +68,19 @@ async function main() {
     const dir = session(), run = failure(call("teach:run", dir, "render"));
     ok(states().join() === "running", "the window hears about it before the engine does", states().join() || "nothing sent");
     ok((await run) === "" && states().at(-1) === "done", "and it still finishes");
+  }
+
+  group("a link in a lesson page does not replace Studio");
+  {
+    let navigate = (_e: any) => {}, popup = (_d: any): any => null, stayed = 0;
+    openLinksOutside({ webContents: { on(ev: string, f: any) { if (ev === "will-navigate") navigate = f; }, setWindowOpenHandler(f: any) { popup = f; } } } as any);
+    const click = (url: string) => navigate({ url, preventDefault() { stayed++; } });
+    click("https://go.dev/doc/"); click("file:///etc/passwd");
+    ok(stayed === 2, "the window stays where it is, whatever was clicked");
+    ok(popup({ url: "https://pkg.go.dev/" }).action === "deny", "and a link that asks for a new window gets none");
+    ok(opened.join() === "https://go.dev/doc/,https://pkg.go.dev/", "web links open in the browser, a local file does not", opened.join());
+    // the window that shows the pages has to use it
+    ok(/installContextMenu\(win\);\s*openLinksOutside\(win\);/.test(fs.readFileSync("src/main/index.ts", "utf8")), "Studio's window is covered");
   }
 
   group("cancel");

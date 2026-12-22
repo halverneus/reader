@@ -15,6 +15,7 @@ import { registerPostIpc } from "./post";
 import { registerDiagnoseIpc } from "./diagnose";
 import { startBridge, stopBridge, setOpenScript, registerBridgeIpc } from "./bridge";
 import { installContextMenu } from "./context-menu";
+import { openLinksOutside } from "./links";
 import { loadAutorunPlan, registerAutorunIpc } from "./autorun";
 import { registerTeachIpc, stopTeachJob } from "./teach";
 
@@ -39,6 +40,7 @@ function createWindow() {
   });
   win.setMenuBarVisibility(false);
   installContextMenu(win);
+  openLinksOutside(win);
   win.loadFile(path.join(__dirname, "../renderer/index.html"));
   win.on("closed", () => (win = null));
   // Dev aid: STUDIO_SHOT=/path.png [STUDIO_TAB=record] captures the window after load and quits.
