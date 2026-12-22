@@ -88,5 +88,41 @@ class Captions(unittest.TestCase):
         self.assertAlmostEqual(a, 60.0, delta=0.002)
 
 
+def speech(text, at=0.0):
+    """Words of 0.3 s, 0.1 s apart. "|" is a one second pause, and starts a new stretch of speech."""
+    words, spans, u, new = [], [], 0, True
+    for w in text.split():
+        if w == "|": at += 1.0; u += 1; new = True; continue
+        words.append({"w": w, "s": round(at, 3), "e": round(at + 0.3, 3), "u": u})
+        if new: spans.append([at, at + 0.3]); new = False
+        spans[-1][1] = at + 0.3; at += 0.4
+    return words, [tuple(s) for s in spans]
+
+
+class RedoCuts(unittest.TestCase):
+    def kept(self, words, spans, marks=()):
+        """What is still heard once the cuts that are switched on are made."""
+        gone = [T.redo_span(c, words, spans, 999) for c in T.find_redos(words, list(marks), spans) if c["on"]]
+        return " ".join(w["w"] for w in words if not any(a <= w["s"] and w["e"] <= b + 0.2 for a, b in gone))
+
+    def test_a_flub_goes_and_the_retake_stays(self):
+        words, spans = speech("All good here. | The loop runs from zero | redo that | The loop runs from one to ten.")
+        self.assertEqual(self.kept(words, spans), "All good here. The loop runs from one to ten.")
+
+    def test_a_cut_does_not_bite_the_sentence_before_it(self):
+        # no pause between "here." and the flub: the cut used to begin 0.4 s before the flub, inside "here."
+        words, spans = speech("All good here. The loop runs from zero | redo that | The loop runs from one to ten.")
+        c, = T.find_redos(words, [], spans)
+        a, _ = T.redo_span(c, words, spans, 999)
+        self.assertGreaterEqual(a, words[2]["e"])
+        self.assertLessEqual(a, words[3]["s"])
+
+    def test_a_cut_after_a_pause_leaves_a_breath(self):
+        words, spans = speech("All good here. | The loop runs from zero | redo that | The loop runs from one to ten.")
+        c, = T.find_redos(words, [], spans)
+        a, b = T.redo_span(c, words, spans, 999)
+        self.assertAlmostEqual(a, words[3]["s"] - 0.4); self.assertAlmostEqual(b, c["to"] - 0.2)
+
+
 if __name__ == "__main__":
     unittest.main()

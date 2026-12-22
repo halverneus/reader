@@ -162,6 +162,17 @@ def find_redos(words, marks, spans):
     return [c for c in out if c["from"] is not None]
 
 
+def redo_span(c, words, spans, dur):
+    """Seconds to cut for one find_redos() entry. Leaves a natural breath: the end of the last good sentence, a short gap,
+    then the retake."""
+    if c["to"] is None: return c["from"], min(dur, c["from"] + 1)
+    quiet = max([e for _, e in spans if e <= c["from"] + 0.12], default=0.0) + 0.2
+    # said in one breath with the sentence before, there is no pause to start in: stay clear of that sentence's last word
+    said = words[c["i"] - 1]["e"] if c["i"] else 0.0
+    a0 = min(c["from"], max(quiet, said, c["from"] - 0.4))
+    return a0, max(a0, c["to"] - 0.2)
+
+
 def motion(s):
     """Seconds (quarter-second steps) in which something on the screen changed."""
     W, H, R = 480, 270, 4
@@ -188,12 +199,8 @@ def analyze(d, opts):
     base = s["meta"].get("recordStart") or s["meta"].get("startedAt") or 0
     marks = [(e["t"] - base) / 1000 for e in s["events"] if e.get("kind") == "redo"]
     edits = []
-    prev_end = lambda t: max([e for _, e in spans if e <= t + 0.12], default=0.0)
     for c in find_redos(words, marks, spans):
-        if c["to"] is None: a0, b0 = c["from"], min(s["dur"], c["from"] + 1)
-        else:
-            # leave a natural breath: the end of the last good sentence, a short gap, then the retake
-            a0 = min(c["from"], max(prev_end(c["from"]) + 0.2, c["from"] - 0.4)); b0 = max(a0, c["to"] - 0.2)
+        a0, b0 = redo_span(c, words, spans, s["dur"])
         edits.append({"kind": "redo", "from": a0, "to": b0, "on": c["on"], "note": c["note"],
                       "text": " ".join(w["w"] for w in words[c["i"]:c["j"]]), "next": " ".join(w["w"] for w in words[c["j"]:c["j"] + 8])})
     say("watching the screen", 0.92)
