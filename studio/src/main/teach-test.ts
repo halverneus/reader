@@ -60,6 +60,15 @@ async function main() {
     ok((await failure(call("teach:run", dir, "analyze"))) === "", "and the next run is allowed");
   }
 
+  group("a render says so at once");
+  {
+    // uv and ffprobe take a while to say anything; until they did, Record and Make the video still looked available
+    // and there was no Cancel
+    const dir = session(), run = failure(call("teach:run", dir, "render"));
+    ok(states().join() === "running", "the window hears about it before the engine does", states().join() || "nothing sent");
+    ok((await run) === "" && states().at(-1) === "done", "and it still finishes");
+  }
+
   group("cancel");
   {
     const dir = session(); process.env.FAKE_UV = "exec sleep 10";

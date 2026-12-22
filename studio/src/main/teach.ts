@@ -118,6 +118,7 @@ async function runJob(dir: string, what: "analyze" | "render" | "all") {
     let video: string | undefined;
     if (what !== "analyze") {
       video = outputFor(dir, session.meta);
+      progress({ dir, what, state: "running", msg: "making the video", p: 0 });
       fs.mkdirSync(path.dirname(video), { recursive: true });
       await engine(dir, "render", [dir, video, "--opts", options()]);
       const f = path.join(dir, "session.json"), j = json(f); j.meta.render = video; fs.writeFileSync(f, JSON.stringify(j, null, 1));
