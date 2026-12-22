@@ -16,7 +16,7 @@ What it proposes:
   pause   a silence with a still screen, shortened
   fast    a silence while the screen is changing (typing, a build): kept, but played fast
 """
-import difflib, json, os, re, subprocess, sys, time
+import difflib, json, os, re, signal, subprocess, sys, time
 
 import numpy as np
 
@@ -316,48 +316,61 @@ def render(d, out, opts):
         if len(x) > 2 * len(fade): x[:len(fade)] *= fade; x[-len(fade):] *= fade[::-1]
         parts.append(x)
     voice = np.concatenate(parts)
-    wav = os.path.join(d, "_voice.wav")
-    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "f32le", "-ar", str(R), "-ac", "1", "-i", "-", "-c:a", "pcm_f32le", wav], input=voice.tobytes(), check=True)
-    gain = opts["voiceLufs"] - (lufs(wav) or opts["voiceLufs"])
-    exe, enc = ff()
-    ins = ["-i", s["desk"]]; g = [f"[0:v]fps={FPS}:start_time=0,format=yuv420p[desk]"]; last = "desk"
-    if s["cam"] and opts["camera"]:
-        ins += ["-i", s["cam"]]; w = int(1920 * float(opts["camWidth"])) // 2 * 2; m = 24; c = opts["corner"]
-        x = f"{m}" if c.endswith("l") else f"W-w-{m}"; y = f"{m}" if c.startswith("t") else f"H-h-{m}"
-        g += [f"[1:v]setpts=PTS-({s['camOff']:.4f})/TB,fps={FPS}:start_time=0,scale={w}:-2,format=yuv420p[cam]", f"[{last}][cam]overlay=x={x}:y={y}:eof_action=pass[mix]"]; last = "mix"
-    ai = ins.count("-i"); ins += ["-i", wav]
-    g.append(f"[{last}]select='{select_expr(ps)}',setpts=N/({FPS}*TB)[v]")
-    g.append(f"[{ai}:a]volume={gain:.2f}dB,alimiter=limit=0.84:level=0:latency=1,aformat=channel_layouts=stereo[voice]")
-    am = "voice"
-    if opts["music"] and os.path.exists(opts["music"]):
-        mg = opts["musicLufs"] - (lufs(opts["music"]) or opts["musicLufs"])
-        ins += ["-stream_loop", "-1", "-i", opts["music"]]
-        g += [f"[{ai + 1}:a]atrim=0:{total:.3f},asetpts=PTS-STARTPTS,aresample={R},aformat=channel_layouts=stereo,volume={mg:.2f}dB,afade=t=in:d=3,afade=t=out:st={max(0, total - 4):.3f}:d=4[mus]",
-              "[voice][mus]amix=inputs=2:duration=first:normalize=0[aout]"]; am = "aout"
-    graph = os.path.join(d, "_graph.txt"); open(graph, "w").write(";\n".join(g))
-    part = out + ".part.mp4"
-    cmd = [exe, "-y", "-v", "error", "-nostdin", "-progress", "pipe:1", *ins, "-/filter_complex", graph, "-map", "[v]", "-map", f"[{am}]", "-r", str(FPS), *enc,
-           "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-t", f"{total:.3f}", "-movflags", "+faststart", part]
-    log = open(os.path.join(d, "_render.log"), "w+")
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log, text=True)
-    for line in p.stdout:
-        if line.startswith("out_time_us="):
-            try: t = int(line.split("=")[1]) / 1e6
-            except ValueError: continue
-            say(f"video {t / 60:.1f} of {total / 60:.1f} min", 0.1 + 0.88 * min(1, t / total))
-    if p.wait():
-        log.seek(0); raise SystemExit("ffmpeg failed: " + log.read()[-600:])
-    got = duration(part)
-    if abs(got - total) > 0.5: raise SystemExit(f"the video came out {got:.1f} s long instead of {total:.1f} s")
-    n = captions(ed["words"], ps, os.path.splitext(out)[0] + ".srt")
-    os.replace(part, out)
-    for f in (wav, graph, log.name): os.path.exists(f) and os.remove(f)
-    say(f"done: {total / 60:.1f} min, {n} captions", 1)
+    wav, graph, part = os.path.join(d, "_voice.wav"), os.path.join(d, "_graph.txt"), out + ".part.mp4"; p = None
+    try:
+        subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "f32le", "-ar", str(R), "-ac", "1", "-i", "-", "-c:a", "pcm_f32le", wav], input=voice.tobytes(), check=True)
+        gain = opts["voiceLufs"] - (lufs(wav) or opts["voiceLufs"])
+        exe, enc = ff()
+        ins = ["-i", s["desk"]]; g = [f"[0:v]fps={FPS}:start_time=0,format=yuv420p[desk]"]; last = "desk"
+        if s["cam"] and opts["camera"]:
+            ins += ["-i", s["cam"]]; w = int(1920 * float(opts["camWidth"])) // 2 * 2; m = 24; c = opts["corner"]
+            x = f"{m}" if c.endswith("l") else f"W-w-{m}"; y = f"{m}" if c.startswith("t") else f"H-h-{m}"
+            g += [f"[1:v]setpts=PTS-({s['camOff']:.4f})/TB,fps={FPS}:start_time=0,scale={w}:-2,format=yuv420p[cam]", f"[{last}][cam]overlay=x={x}:y={y}:eof_action=pass[mix]"]; last = "mix"
+        ai = ins.count("-i"); ins += ["-i", wav]
+        g.append(f"[{last}]select='{select_expr(ps)}',setpts=N/({FPS}*TB)[v]")
+        g.append(f"[{ai}:a]volume={gain:.2f}dB,alimiter=limit=0.84:level=0:latency=1,aformat=channel_layouts=stereo[voice]")
+        am = "voice"
+        if opts["music"] and os.path.exists(opts["music"]):
+            mg = opts["musicLufs"] - (lufs(opts["music"]) or opts["musicLufs"])
+            ins += ["-stream_loop", "-1", "-i", opts["music"]]
+            g += [f"[{ai + 1}:a]atrim=0:{total:.3f},asetpts=PTS-STARTPTS,aresample={R},aformat=channel_layouts=stereo,volume={mg:.2f}dB,afade=t=in:d=3,afade=t=out:st={max(0, total - 4):.3f}:d=4[mus]",
+                  "[voice][mus]amix=inputs=2:duration=first:normalize=0[aout]"]; am = "aout"
+        open(graph, "w").write(";\n".join(g))
+        cmd = [exe, "-y", "-v", "error", "-nostdin", "-progress", "pipe:1", *ins, "-/filter_complex", graph, "-map", "[v]", "-map", f"[{am}]", "-r", str(FPS), *enc,
+               "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-t", f"{total:.3f}", "-movflags", "+faststart", part]
+        log = open(os.path.join(d, "_render.log"), "w+")
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log, text=True)
+        for line in p.stdout:
+            if line.startswith("out_time_us="):
+                try: t = int(line.split("=")[1]) / 1e6
+                except ValueError: continue
+                say(f"video {t / 60:.1f} of {total / 60:.1f} min", 0.1 + 0.88 * min(1, t / total))
+        if p.wait():
+            log.seek(0); raise SystemExit("ffmpeg failed: " + log.read()[-600:])
+        got = duration(part)
+        if abs(got - total) > 0.5: raise SystemExit(f"the video came out {got:.1f} s long instead of {total:.1f} s")
+        n = captions(ed["words"], ps, os.path.splitext(out)[0] + ".srt")
+        os.replace(part, out)
+        os.remove(log.name)
+        say(f"done: {total / 60:.1f} min, {n} captions", 1)
+    finally:
+        # also when it failed or was canceled: the sound alone is 700 MB an hour, and half a video sits in the videos folder
+        if p and p.poll() is None: p.kill(); p.wait()
+        for f in (wav, graph, part): os.path.exists(f) and os.remove(f)
+
+
+def canceled(*_):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)   # uv passes on the one the whole group already got; let the clean-up finish
+    raise SystemExit("canceled")
+
+
+def main(av):
+    o = dict(OPTS)
+    if "--opts" in av: k = av.index("--opts"); o.update(json.loads(av[k + 1])); del av[k:k + 2]
+    if len(av) == 2 and av[0] == "analyze": analyze(av[1], o)
+    elif len(av) == 3 and av[0] == "render": signal.signal(signal.SIGTERM, canceled); render(av[1], av[2], o)
+    else: raise SystemExit(__doc__)
 
 
 if __name__ == "__main__":
-    av = sys.argv[1:]; o = dict(OPTS)
-    if "--opts" in av: k = av.index("--opts"); o.update(json.loads(av[k + 1])); del av[k:k + 2]
-    if len(av) == 2 and av[0] == "analyze": analyze(av[1], o)
-    elif len(av) == 3 and av[0] == "render": render(av[1], av[2], o)
-    else: raise SystemExit(__doc__)
+    main(sys.argv[1:])

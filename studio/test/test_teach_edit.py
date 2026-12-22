@@ -2,7 +2,7 @@
 
 numpy and the speech model live in uv's environment, not here, so numpy is replaced by a stub that knows the one thing the
 cut math asks of it. Nothing here opens a microphone, a camera or a screen."""
-import os, re, shutil, subprocess, sys, tempfile, unittest
+import json, os, re, shutil, signal, subprocess, sys, tempfile, unittest, warnings
 from unittest import mock
 
 
@@ -148,6 +148,49 @@ class RedoCuts(unittest.TestCase):
         c, = T.find_redos(words, [], spans)
         a, b = T.redo_span(c, words, spans, 999)
         self.assertAlmostEqual(a, words[3]["s"] - 0.4); self.assertAlmostEqual(b, c["to"] - 0.2)
+
+
+class RenderCleansUp(unittest.TestCase):
+    """render() with the sound faked and a stand-in for the ffmpeg that writes the video."""
+    def setUp(self):
+        warnings.simplefilter("ignore", ResourceWarning)
+        self.d = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, self.d); self.out = os.path.join(self.d, "Lesson.mp4")
+        with open(os.path.join(self.d, "edit.json"), "w") as f: json.dump({"edits": [], "words": []}, f)
+        old = signal.getsignal(signal.SIGTERM); self.addCleanup(signal.signal, signal.SIGTERM, old)
+
+    def render(self, encoder, after=lambda child: None):
+        """encoder: Python source run instead of ffmpeg, with the partial video's path in PART. Returns (error, child)."""
+        popen, box = subprocess.Popen, {}
+        def start(cmd, **kw):
+            box["child"] = popen([sys.executable, "-c", f"PART = {cmd[-1]!r}\nopen(PART, 'w').write('half a video')\n" + encoder], **kw)
+            after(box["child"]); return box["child"]
+        def run(cmd, **_kw): open(cmd[-1], "w").close(); return mock.Mock(returncode=0)   # _voice.wav
+        s = {"dur": 2.0, "desk": "desktop.mkv", "cam": None, "camOff": 0.0, "micOff": 0.0}
+        with mock.patch.multiple(T, load_session=lambda _d: s, audio=mock.DEFAULT, lufs=lambda _p: -15.0, ff=lambda: ("ffmpeg", []), duration=lambda _p: 2.0, say=mock.DEFAULT), \
+             mock.patch.object(T.subprocess, "run", run), mock.patch.object(T.subprocess, "Popen", start):
+            try: T.main(["render", self.d, self.out]); err = None
+            except SystemExit as e: err = str(e)
+        box["child"].stdout.close()
+        return err, box["child"]
+
+    def left(self): return sorted(os.listdir(self.d))
+
+    def test_a_finished_render_leaves_the_video_and_its_captions(self):
+        err, _ = self.render("")
+        self.assertIsNone(err); self.assertEqual(self.left(), ["Lesson.mp4", "Lesson.srt", "edit.json"])
+
+    def test_a_failed_render_leaves_only_its_log(self):
+        err, _ = self.render("import sys; sys.exit('no space left')")
+        self.assertIn("no space left", err); self.assertEqual(self.left(), ["_render.log", "edit.json"])
+
+    def test_cancel_stops_ffmpeg_and_leaves_no_half_video(self):
+        def cancel(_child):
+            signal.signal(signal.SIGALRM, lambda *_: os.kill(os.getpid(), signal.SIGTERM)); signal.setitimer(signal.ITIMER_REAL, 0.5)
+        if signal.getsignal(signal.SIGTERM) == signal.SIG_DFL: signal.signal(signal.SIGTERM, lambda *_: sys.exit("not handled"))   # do not take the test run down
+        err, child = self.render("import time; time.sleep(20)", cancel)
+        try: self.assertIsNotNone(child.poll(), "ffmpeg was left running")
+        finally: child.kill(); child.wait()
+        self.assertEqual(err, "canceled"); self.assertEqual(self.left(), ["_render.log", "edit.json"])
 
 
 if __name__ == "__main__":
