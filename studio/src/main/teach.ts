@@ -75,6 +75,8 @@ const progress = (p: any) => { last = p; broadcast("teach:progress", p); };
 function engine(dir: string, what: string, args: string[]): Promise<void> {
   const script = path.join(path.dirname(recorderScript()), "teach_edit.py");
   return new Promise((resolve, reject) => {
+    // cancelled (or Studio is quitting) while the sound was being cleaned: there was no child to kill yet, so stop here
+    if (job!.cancelled) throw new Error("cancelled");
     // a menu launch may not have Homebrew on PATH, and ffmpeg lives there
     const env = { ...process.env, PATH: (process.env.PATH ?? "") + ":/home/linuxbrew/.linuxbrew/bin:" + path.join(os.homedir(), ".local/bin") };
     delete (env as any).PYTHONHOME; delete (env as any).PYTHONPATH; delete (env as any).LD_LIBRARY_PATH;   // AppImage leftovers

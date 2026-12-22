@@ -11,6 +11,7 @@ const jobs = [
   { ...common, entryPoints: ["src/cli/mscript.ts"], platform: "node", format: "cjs", outfile: "dist/cli/mscript.js", banner: { js: "#!/usr/bin/env node" } },
   { ...common, entryPoints: ["src/mcp/server.ts"], platform: "node", format: "cjs", outfile: "dist/cli/metrik-mcp.js", banner: { js: "#!/usr/bin/env node" } },
   { ...common, entryPoints: ["src/mcp/test.ts"], platform: "node", format: "cjs", outfile: "dist/cli/metrik-test.js", banner: { js: "#!/usr/bin/env node" } },
+  { ...common, entryPoints: ["src/main/teach-test.ts"], platform: "node", format: "cjs", outfile: "dist/cli/teach-test.js", alias: { electron: "./test/electron-stub.ts" } },
   { ...common, entryPoints: ["src/renderer/outro-page.ts"], platform: "browser", format: "iife", outfile: "dist/renderer/outro-page.js" },
   { ...common, entryPoints: ["src/renderer/devatar-page.ts"], platform: "browser", format: "iife", outfile: "dist/renderer/devatar-page.js" },
 ];
