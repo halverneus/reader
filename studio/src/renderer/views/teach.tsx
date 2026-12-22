@@ -145,7 +145,11 @@ function Recording({ s, open, toggle, working, stamp, refresh }: { s: any; open:
   };
   const tick = () => { const a = audio.current, j = jump.current; if (!a || !j) return; if (j.from != null && a.currentTime >= j.from && a.currentTime < j.to) a.currentTime = j.to; else if (a.currentTime >= j.end) a.pause(); };
   useEffect(() => { if (!open) return; const i = setInterval(tick, 20); return () => clearInterval(i); }, [open]);
-  const flip = async (e: any) => { await call("teach:toggle", s.dir, e.id, !e.on).catch(fail); setEd({ ...ed, edits: ed.edits.map((x: any) => (x.id === e.id ? { ...x, on: !x.on } : x)) }); };
+  const flip = async (e: any) => {
+    const on = !e.on;
+    try { await call("teach:toggle", s.dir, e.id, on); } catch (err) { fail(err); return; }
+    setEd((o: any) => ({ ...o, edits: o.edits.map((x: any) => (x.id === e.id ? { ...x, on } : x)) }));
+  };
   const saved = ed ? ed.edits.filter((e: any) => e.on).reduce((n: number, e: any) => n + (e.to - e.from) * (e.kind === "fast" ? 1 - 1 / e.speed : 1), 0) : 0;
   const order = ed ? [...ed.edits.filter((e: any) => e.kind === "redo"), ...ed.edits.filter((e: any) => e.kind !== "redo")] : [];
   return (
