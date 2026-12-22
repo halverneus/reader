@@ -22,6 +22,8 @@ export interface Config {
   };
   /** autoRender: Run everything also renders the project to an MP4 in renderDir */
   post: { autoRender: boolean; renderDir: string };
+  /** The Teach tab. pause: a silence longer than this is shortened (s). musicFile: "" = music.wav in brandingDir. */
+  teach: { camera: boolean; corner: "br" | "bl" | "tr" | "tl"; camWidth: number; music: boolean; musicFile: string; musicLufs: number; pause: number };
   /** denoise: build mic-clean.flac in post and edit with it (raw mic.flac is always kept) */
   audio: { denoise: boolean };
   /** course code from the script path (e.g. "CS235") → folder/name used for recordings and projects (e.g. "MySQL") */
@@ -62,8 +64,9 @@ export const DEFAULTS: Config = {
     key: { enabled: true, color: "#00ff01", similarity: 0.4, smoothness: 0.08, spill: 0.5 },
   },
   post: { autoRender: false, renderDir: path.join(home, "Videos") },
+  teach: { camera: true, corner: "br", camWidth: 0.2, music: false, musicFile: "", musicLufs: -38, pause: 1.2 },
   audio: { denoise: true },
-  courseFolders: { CS235: "MySQL" },
+  courseFolders: { CS235: "MySQL", CS229: "Go" },
   courseThumbnails: {},
   // Dev's voice went unused for a year because his lines were always read on
   // camera; bf_alice is a British woman, which nobody noticed until the Script

@@ -3,7 +3,7 @@ import { useEffect, useState } from "preact/hooks";
 import type { Script } from "../shared/script";
 import { textHash } from "../shared/diff";
 
-export type Tab = "script" | "record" | "run" | "post" | "voice" | "gestures" | "settings";
+export type Tab = "script" | "record" | "run" | "post" | "voice" | "gestures" | "settings" | "teach";
 export interface AppState {
   tab: Tab;
   config: any | null;

@@ -42,6 +42,7 @@ export function listSessions(): SessionRow[] {
     if (ents.some((e) => e.name === "session.json")) {
       try {
         const j = JSON.parse(fs.readFileSync(path.join(dir, "session.json"), "utf8"));
+        if (j.meta?.kind === "teach") return;   // no script to build a project from; the Teach tab lists these
         const takes = new Set(j.events.map((e: any) => e.take)).size || 1;
         const has = (re: RegExp) => ents.some((e) => re.test(e.name));
         out.push({ dir, name: j.meta.name ?? path.basename(dir), startedAt: j.meta.startedAt ?? 0, started: new Date(j.meta.startedAt).toLocaleString(), takes, hasDesktop: has(/^desktop.*\.(mkv|mp4)$/), hasCam: has(/^cam.*\.(mkv|mp4)$/), hasMatte: has(/^dev-alpha\.webm$/), hasGlitch: has(/^glitch\.webm$/), hasOutro: has(/^outro\.webm$/), hasProject: has(/\.kdenlive$/) || (!!j.meta.project && fs.existsSync(j.meta.project)), hasRender: !!j.meta.render && fs.existsSync(j.meta.render) });

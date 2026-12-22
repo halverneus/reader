@@ -82,6 +82,10 @@ Settings → **Run checks** tests all of the above.
       watermark and music; tracks Overlays / Glitch Face / Dev / Glitch (desktop) / Background; Dev keyframed for slides;
       keys-only markers longer than 4 s get a timewarp; a guide per marker with the first words of dialogue, plus guides
       for takes, camera freezes, and speed-ups. Opens in Kdenlive from the session folder and `Videos/Projects/<Course>/`.
+4. **Teach** tab (⌃8): record a lesson without a script. Pick a lesson, teach from its page, press Stop. After a flub, pause,
+   say "redo that", pause, and start the sentence again (or press *Redo that*). `recorder/teach_edit.py` (run by `uv`)
+   then lists the cuts: flubs, long silences, and silent typing played fast. Untick any you disagree with, then *Make the video*
+   writes an MP4 and an SRT to `post.renderDir`. The recordings are never changed. Uploading is by hand.
 
 Sessions live in `<recordingsRoot>/<Course>/<Week>/<Lesson>/<timestamp>/` with `session.json` (the take/event log),
 `Script.yml` (a copy), `voice/*.wav`, `desktop.mkv`, `cam.mkv`, and the post outputs.

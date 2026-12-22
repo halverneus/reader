@@ -8,6 +8,7 @@ import { capture } from "./capture";
 import { broadcast } from "./index";
 
 export interface SessionMeta {
+  /** "teach": recorded without a script (the Teach tab); scriptPath is then the lesson page */ kind?: "teach";
   dir: string; name: string; scriptPath: string; startedAt: number; stoppedAt?: number; recordStart?: number;
   files: { desktop?: string; cam?: string; mic?: string };
   /** source position for desktop time t is t + offset (seconds) */
@@ -48,12 +49,14 @@ function pushEvent(ev: any) {
   clearTimeout(current.flushTimer); current.flushTimer = setTimeout(flush, 500);
 }
 
-export async function startSession(scriptPath: string, srcs?: string[]) {
+export async function startSession(scriptPath: string, srcs?: string[], kind?: "teach") {
   if (current) await stopSession();
-  const { dir, name } = sessionDirFor(scriptPath);
+  let { dir, name } = sessionDirFor(scriptPath);
+  // the folder is named to the minute: a second take inside the same minute used to record over the first one
+  for (let i = 2, base = dir; fs.existsSync(path.join(dir, "session.json")); i++) dir = `${base}-${i}`;
   fs.mkdirSync(dir, { recursive: true });
-  try { fs.copyFileSync(scriptPath, path.join(dir, "Script.yml")); } catch {}
-  const meta: SessionMeta = { dir, name, scriptPath, startedAt: Date.now(), files: {} };
+  if (!kind) try { fs.copyFileSync(scriptPath, path.join(dir, "Script.yml")); } catch {}
+  const meta: SessionMeta = { ...(kind ? { kind } : {}), dir, name, scriptPath, startedAt: Date.now(), files: {} };
   if (loadConfig().capture.backend === "obs") {
     // OBS: the returned timestamp is our t=0 for the desktop file; post aligns the cam by audio
     const rec = await obs.startRecording(dir);

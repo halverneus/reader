@@ -1,0 +1,344 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.10,<3.14"
+# dependencies = ["faster-whisper==1.2.1", "numpy>=1.26"]
+# ///
+"""Clean-up for a lesson taught without a script (the Teach tab).
+
+  teach_edit.py analyze SESSION_DIR [--opts JSON]   writes edit.json: a list of proposed edits, nothing is cut yet
+  teach_edit.py render  SESSION_DIR OUT.mp4 [--opts JSON]   applies the edits that are switched on; writes OUT.srt too
+
+The recordings are never modified. Every time in edit.json is in seconds of the SCREEN recording; the camera and the mic
+are lined up with meta.camOffset / meta.micOffset (source position = t + offset), like the rest of post.
+
+What it proposes:
+  redo    "redo that": everything from where the flubbed sentence began up to the retake
+  pause   a silence with a still screen, shortened
+  fast    a silence while the screen is changing (typing, a build): kept, but played fast
+"""
+import difflib, json, os, re, subprocess, sys, time
+
+import numpy as np
+
+SR, FPS = 16000, 30
+OPTS = {"pause": 1.2, "keep": 0.3, "fastMin": 3.0, "model": "small.en", "music": "", "musicLufs": -38.0, "voiceLufs": -15.0,
+        "camera": True, "corner": "br", "camWidth": 0.2}
+
+
+def say(msg, p=None):
+    print(json.dumps({"msg": msg, **({"p": round(p, 3)} if p is not None else {})}), flush=True)
+
+
+def ff():
+    """ffmpeg to use and its H.264 arguments: NVENC when this build has it and it really works."""
+    for exe in ("/usr/bin/ffmpeg", "ffmpeg"):
+        try:
+            r = subprocess.run([exe, "-v", "error", "-f", "lavfi", "-i", "color=s=640x360:r=30:d=0.3", "-c:v", "h264_nvenc", "-f", "null", "-"], capture_output=True, timeout=20)
+            if r.returncode == 0: return exe, ["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "21", "-b:v", "0", "-maxrate", "20M", "-bufsize", "40M", "-g", "60"]
+        except (OSError, subprocess.TimeoutExpired): pass
+    return "ffmpeg", ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-g", "60"]
+
+
+def duration(path):
+    r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path], capture_output=True, text=True)
+    try: return float(r.stdout.strip())
+    except ValueError: raise SystemExit(f"{os.path.basename(path)} has no duration: the recording was not closed properly")
+
+
+def load_session(d):
+    s = json.load(open(os.path.join(d, "session.json")))
+    m = s["meta"]; f = m.get("files") or {}
+    get = lambda k, n: next((p for p in (f.get(k), os.path.join(d, n)) if p and os.path.exists(p) and os.path.getsize(p) > 0), None)
+    desk, cam, mic = get("desktop", "desktop.mkv"), get("cam", "cam.mkv"), get("mic", "mic.flac")
+    if not desk: raise SystemExit("this session has no screen recording")
+    if not mic: raise SystemExit("this session has no microphone recording")
+    clean = os.path.join(d, "mic-clean.flac")
+    return {"dir": d, "meta": m, "events": s.get("events") or [], "desk": desk, "cam": cam, "mic": clean if os.path.exists(clean) else mic,
+            "camOff": float(m.get("camOffset") or 0), "micOff": float(m.get("micOffset") or 0), "dur": duration(desk)}
+
+
+def audio(s, rate):
+    """The mic as mono float32 on the screen's timeline, exactly as long as the screen recording."""
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", s["mic"], "-ac", "1", "-ar", str(rate), "-f", "f32le", "-"], capture_output=True, check=True).stdout
+    a = np.frombuffer(raw, np.float32); n = int(round(s["dur"] * rate)); off = int(round(s["micOff"] * rate))
+    out = np.zeros(n, np.float32)
+    src0, dst0 = max(0, off), max(0, -off)
+    k = min(len(a) - src0, n - dst0)
+    if k > 0: out[dst0:dst0 + k] = a[src0:src0 + k]
+    return out
+
+
+# ── listening ────────────────────────────────────────────────────────────────
+def speech_spans(a):
+    from faster_whisper.vad import VadOptions, get_speech_timestamps
+    o = VadOptions(threshold=0.4, min_speech_duration_ms=120, min_silence_duration_ms=250, speech_pad_ms=80)
+    return [(t["start"] / SR, t["end"] / SR) for t in get_speech_timestamps(a, o)]
+
+
+def transcribe(a, spans, opts):
+    """Words with times. Each stretch between pauses is transcribed on its own: given a flub and its retake together, Whisper
+    tidies the repetition away, and the repetition is precisely what we are looking for."""
+    from faster_whisper import WhisperModel
+    kw = dict(device="cpu", compute_type="int8", cpu_threads=max(4, (os.cpu_count() or 8) // 2))
+    try: model = WhisperModel(opts["model"], local_files_only=True, **kw)
+    except Exception:
+        say(f"downloading the speech model ({opts['model']}), one time only"); model = WhisperModel(opts["model"], **kw)
+    chunks = []
+    for s, e in spans:   # only split where there is a real pause; a comma is not one
+        if chunks and s - chunks[-1][1] < 0.45 and e - chunks[-1][0] < 28: chunks[-1][1] = e
+        else: chunks.append([s, e])
+    words, total = [], len(a) / SR
+    for i, (s, e) in enumerate(chunks):
+        s0 = max(0.0, s - 0.15); clip = a[int(s0 * SR):int((e + 0.2) * SR)]
+        segs, _ = model.transcribe(clip, language="en", word_timestamps=True, condition_on_previous_text=False, vad_filter=False, beam_size=5,
+                                   hotwords="redo that", no_speech_threshold=0.8)
+        for g in segs:
+            for w in g.words or []:
+                t = w.word.strip()
+                if t: words.append({"w": t, "s": round(max(s, s0 + w.start), 3), "e": round(min(e + 0.1, s0 + w.end), 3), "u": i})
+        if i % 5 == 0: say(f"listening {e / 60:.1f} of {total / 60:.1f} min", 0.15 + 0.75 * e / total)
+    return words
+
+
+norm = lambda w: re.sub(r"[^a-z0-9']", "", w.lower())
+
+
+def find_redos(words, marks, spans):
+    """Cut [from, to) for every "redo that" and every press of the Redo button."""
+    N = [norm(w["w"]) for w in words]
+    cues = []   # (first word of the cue, first word after it, sure, why)
+    for i, n in enumerate(N):
+        for k, hit in ((1, n in ("redothat",)), (2, n == "redo" and N[i + 1:i + 2] == ["that"]), (3, n == "re" and N[i + 1:i + 3] == ["do", "that"])):
+            if not hit: continue
+            j = i + k
+            before = words[i]["s"] - words[i - 1]["e"] if i else 9
+            after = words[j]["s"] - words[j - 1]["e"] if j < len(words) else 9
+            cues.append((i, j, before >= 0.3 and after >= 0.3, "said"))
+        # on its own between two pauses, these are nearly always a misheard "redo that"
+        if n in ("we", "read", "reed", "redo", "redu") and (i == 0 or words[i - 1]["u"] != words[i]["u"]):
+            same = [m for m in range(i, min(i + 4, len(words))) if words[m]["u"] == words[i]["u"]]
+            txt = " ".join(N[m] for m in same)
+            last = same[-1] + 1
+            if txt in ("we do that", "read do that", "reed do that", "read that", "redo it", "redo", "redo this", "redu that") and (last >= len(words) or words[last]["u"] != words[i]["u"]):
+                cues.append((i, last, False, f'heard "{txt}"'))
+
+    def opening(i, j, floor):
+        """Where did the sentence he is repeating begin? Look for the retake's opening words (from j) just before the cue (i)."""
+        take = N[j:j + 6]; best, horizon = None, words[min(i, len(words) - 1)]["s"] - 45
+        def score(p):
+            got = N[p:min(p + len(take), i)]
+            if not got or not take or got[0] != take[0] and difflib.SequenceMatcher(None, got[0], take[0]).ratio() < 0.75: return 0
+            return difflib.SequenceMatcher(None, got, take[:len(got)] if len(got) < len(take) else take, autojunk=False).ratio() * min(1, len(got) / 3)
+        p = i - 1
+        while p >= floor and words[p]["s"] > horizon:
+            if score(p) >= 0.6 and (best is None or words[best]["s"] - words[p]["s"] < 6): best = p
+            p -= 1
+        return best
+
+    for t in marks:
+        # the button gets pressed mid-word as often as not, so the first word after the press can still be the flub
+        first = next((k for k, w in enumerate(words) if w["s"] >= t - 0.1), len(words))
+        near = [k for k in range(first, len(words)) if words[k]["s"] < t + 4]
+        j = next((k for k in near if opening(k, k, 0) is not None), None)
+        if j is None: j = next((k for k in near if k == 0 or words[k]["s"] - words[k - 1]["e"] >= 0.35), first)
+        cues.append((j, j, True, "Redo button"))
+    out, floor = [], 0
+    for i, j, sure, why in sorted(set(cues)):
+        if i < floor or (i == j == floor and out): continue   # the second one is a press that goes with a spoken "redo that"
+        if j >= len(words):
+            out.append({"i": max(floor, i - 1), "j": j, "from": words[i]["s"] if i < len(words) else None, "to": None, "on": False, "note": f"{why}, but nothing was said after it"}); continue
+        best = opening(i, j, floor)
+        if best is not None:
+            # a lone match far back, across several sentences, is a coincidence more often than a retake
+            far = words[i - 1]["e"] - words[best]["s"] > 25 if i else False
+            note = f"{why}; the retake repeats the same opening" + (", but it is a long cut" if far else "")
+            out.append({"i": best, "j": j, "from": words[best]["s"], "to": words[j]["s"], "on": (sure or why == "said") and not far, "note": note})
+        else:
+            q = i - 1   # no repeat found: go back to the last pause or sentence end
+            while q > floor and words[q]["s"] - words[q - 1]["e"] < 0.35 and not re.search(r"[.?!]$", words[q - 1]["w"]): q -= 1
+            q = max(floor, q)
+            out.append({"i": q, "j": j, "from": words[q]["s"], "to": words[j]["s"], "on": sure and q < i, "note": f"{why}; the retake starts differently, so check where this cut begins"})
+        floor = j
+    return [c for c in out if c["from"] is not None]
+
+
+def motion(s):
+    """Seconds (quarter-second steps) in which something on the screen changed."""
+    W, H, R = 480, 270, 4
+    p = subprocess.Popen(["ffmpeg", "-v", "error", "-i", s["desk"], "-vf", f"fps={R},scale={W}:{H}:flags=area,format=gray", "-f", "rawvideo", "-"], stdout=subprocess.PIPE)
+    prev, out = None, []
+    while True:
+        b = p.stdout.read(W * H)
+        if len(b) < W * H: break
+        f = np.frombuffer(b, np.uint8).astype(np.int16)
+        out.append(0 if prev is None else int((np.abs(f - prev) > 14).sum())); prev = f
+    p.wait()
+    return np.array(out), R
+
+
+def analyze(d, opts):
+    s = load_session(d); t0 = time.time()
+    say("loading the recording", 0.02)
+    a = audio(s, SR)
+    if np.abs(a).max() < 1e-3: raise SystemExit("the microphone recording is silent")
+    spans = speech_spans(a)
+    if not spans: raise SystemExit("no speech found in the microphone recording")
+    say("listening", 0.15)
+    words = transcribe(a, spans, opts)
+    base = s["meta"].get("recordStart") or s["meta"].get("startedAt") or 0
+    marks = [(e["t"] - base) / 1000 for e in s["events"] if e.get("kind") == "redo"]
+    edits = []
+    prev_end = lambda t: max([e for _, e in spans if e <= t + 0.12], default=0.0)
+    for c in find_redos(words, marks, spans):
+        if c["to"] is None: a0, b0 = c["from"], min(s["dur"], c["from"] + 1)
+        else:
+            # leave a natural breath: the end of the last good sentence, a short gap, then the retake
+            a0 = min(c["from"], max(prev_end(c["from"]) + 0.2, c["from"] - 0.4)); b0 = max(a0, c["to"] - 0.2)
+        edits.append({"kind": "redo", "from": a0, "to": b0, "on": c["on"], "note": c["note"],
+                      "text": " ".join(w["w"] for w in words[c["i"]:c["j"]]), "next": " ".join(w["w"] for w in words[c["j"]:c["j"] + 8])})
+    say("watching the screen", 0.92)
+    mv, R = motion(s)
+    inside = lambda x, y: any(e["kind"] == "redo" and e["on"] and e["from"] <= x and y <= e["to"] + 0.25 for e in edits)
+    gaps, at = [], 0.0
+    for x, y in spans + [(s["dur"], s["dur"])]:
+        if y > at: gaps.append((at, x)); at = y
+    for x, y in gaps:
+        if y - x < opts["pause"] or inside(x, y): continue
+        k = opts["keep"]; a0 = 0.0 if x <= 0 else x + k; b0 = s["dur"] if y >= s["dur"] else y - k
+        if b0 - a0 < 0.2: continue
+        act = mv[int(a0 * R) + 1:int(b0 * R) + 1]; busy = int((act >= 6).sum()) / R
+        mid = x > 0 and y < s["dur"]
+        if mid and busy >= 1.0 and b0 - a0 >= opts["fastMin"]:
+            step = int(min(24, max(4, np.ceil((b0 - a0) / 8))))
+            edits.append({"kind": "fast", "from": a0, "to": b0, "speed": step, "on": True, "note": f"the screen is changing: played {step}x", "text": "", "next": ""})
+        elif mid and busy >= 1.0: continue
+        else: edits.append({"kind": "pause", "from": a0, "to": b0, "on": True, "note": "silence" if mid else "silence at the start" if x <= 0 else "silence at the end", "text": "", "next": ""})
+    edits.sort(key=lambda e: e["from"])
+    for i, e in enumerate(edits): e["id"] = i + 1; e["from"] = round(e["from"], 3); e["to"] = round(e["to"], 3)
+    out = {"version": 1, "duration": s["dur"], "edits": edits, "words": words, "micOffset": s["micOff"]}
+    tmp = os.path.join(d, "edit.json.tmp"); json.dump(out, open(tmp, "w"), indent=1); os.replace(tmp, os.path.join(d, "edit.json"))
+    say(f"done in {time.time() - t0:.0f} s: {sum(e['kind'] == 'redo' for e in edits)} redo, {sum(e['kind'] == 'pause' for e in edits)} pause, {sum(e['kind'] == 'fast' for e in edits)} fast", 1)
+
+
+# ── cutting ──────────────────────────────────────────────────────────────────
+def pieces(dur, edits):
+    """What to play: [first frame, end frame, step], in 30 fps frames of the screen recording. Audio is cut on the same frame
+    boundaries, so sound and picture cannot drift however many cuts there are."""
+    n = int(dur * FPS); step = np.ones(n, np.int32)
+    for e in edits:
+        if e["on"] and e["kind"] == "fast": step[max(0, round(e["from"] * FPS)):round(e["to"] * FPS)] = int(e["speed"])
+    for e in edits:
+        if e["on"] and e["kind"] != "fast": step[max(0, round(e["from"] * FPS)):round(e["to"] * FPS)] = 0
+    out, i = [], 0
+    while i < n:
+        j = i
+        while j < n and step[j] == step[i]: j += 1
+        if step[i]: out.append((i, j, int(step[i])))
+        i = j
+    return out
+
+
+length = lambda p: (p[1] - p[0] + p[2] - 1) // p[2]
+
+
+def to_output(ps):
+    starts, t = [], 0
+    for p in ps: starts.append(t); t += length(p)
+    def f(sec):
+        fr = sec * FPS
+        for p, o in zip(ps, starts):
+            if p[0] <= fr < p[1]: return (o + (fr - p[0]) / p[2]) / FPS
+        return None
+    return f, t / FPS
+
+
+def captions(words, ps, path):
+    at, total = to_output(ps); cues, cur = [], None
+    for w in words:
+        a, b = at(w["s"] + 0.02), at(max(w["s"] + 0.03, w["e"] - 0.02))
+        if a is None: continue
+        if b is None or b < a: b = a + 0.2
+        if cur and (a - cur["e"] > 0.8 or len(cur["t"]) + len(w["w"]) + 1 > 80 or b - cur["s"] > 6 or (re.search(r"[.?!]$", cur["t"]) and len(cur["t"]) > 30)): cues.append(cur); cur = None
+        if cur is None: cur = {"s": a, "e": b, "t": w["w"]}
+        else: cur["t"] += " " + w["w"]; cur["e"] = b
+    if cur: cues.append(cur)
+    ts = lambda x: "%02d:%02d:%02d,%03d" % (x // 3600, x // 60 % 60, x % 60, round(x % 1 * 1000) % 1000)
+    def wrap(t):
+        if len(t) <= 42: return t
+        sp = [m.start() for m in re.finditer(" ", t)]
+        if not sp: return t
+        k = min(sp, key=lambda i: abs(i - len(t) / 2)); return t[:k] + "\n" + t[k + 1:]
+    with open(path, "w") as f:
+        for i, c in enumerate(cues):
+            e = min(max(c["e"] + 0.25, c["s"] + 0.9), cues[i + 1]["s"] - 0.02 if i + 1 < len(cues) else total)
+            f.write(f"{i + 1}\n{ts(c['s'])} --> {ts(max(e, c['s'] + 0.1))}\n{wrap(c['t'])}\n\n")
+    return len(cues)
+
+
+def lufs(path):
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", path, "-af", "ebur128", "-f", "null", "-"], capture_output=True, text=True)
+    m = re.findall(r"I:\s+(-?[\d.]+) LUFS", r.stderr)
+    return float(m[-1]) if m and float(m[-1]) > -69 else None
+
+
+def render(d, out, opts):
+    s = load_session(d); ed = json.load(open(os.path.join(d, "edit.json")))
+    ps = pieces(s["dur"], ed["edits"])
+    if not ps: raise SystemExit("every part of this recording is cut")
+    total = sum(length(p) for p in ps) / FPS
+    say(f"sound: {s['dur'] / 60:.1f} min becomes {total / 60:.1f} min", 0.02)
+    R = 48000; a = audio(s, R); spf = R // FPS; fade = np.linspace(0, 1, int(0.006 * R), dtype=np.float32); parts = []
+    for f0, f1, st in ps:
+        n = length((f0, f1, st)) * spf
+        if st > 1: parts.append(np.zeros(n, np.float32)); continue   # no keyboard chatter at 8x
+        x = a[f0 * spf:f0 * spf + n].copy()
+        if len(x) < n: x = np.pad(x, (0, n - len(x)))
+        if len(x) > 2 * len(fade): x[:len(fade)] *= fade; x[-len(fade):] *= fade[::-1]
+        parts.append(x)
+    voice = np.concatenate(parts)
+    wav = os.path.join(d, "_voice.wav")
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "f32le", "-ar", str(R), "-ac", "1", "-i", "-", "-c:a", "pcm_f32le", wav], input=voice.tobytes(), check=True)
+    gain = opts["voiceLufs"] - (lufs(wav) or opts["voiceLufs"])
+    exe, enc = ff()
+    ins = ["-i", s["desk"]]; g = [f"[0:v]fps={FPS}:start_time=0,format=yuv420p[desk]"]; last = "desk"
+    if s["cam"] and opts["camera"]:
+        ins += ["-i", s["cam"]]; w = int(1920 * float(opts["camWidth"])) // 2 * 2; m = 24; c = opts["corner"]
+        x = f"{m}" if c.endswith("l") else f"W-w-{m}"; y = f"{m}" if c.startswith("t") else f"H-h-{m}"
+        g += [f"[1:v]setpts=PTS-({s['camOff']:.4f})/TB,fps={FPS}:start_time=0,scale={w}:-2,format=yuv420p[cam]", f"[{last}][cam]overlay=x={x}:y={y}:eof_action=pass[mix]"]; last = "mix"
+    ai = ins.count("-i"); ins += ["-i", wav]
+    expr = "+".join(f"between(n\\,{p[0]}\\,{p[1] - 1})" + (f"*not(mod(n-{p[0]}\\,{p[2]}))" if p[2] > 1 else "") for p in ps)
+    g.append(f"[{last}]select='{expr}',setpts=N/({FPS}*TB)[v]")
+    g.append(f"[{ai}:a]volume={gain:.2f}dB,alimiter=limit=0.84:level=0:latency=1,aformat=channel_layouts=stereo[voice]")
+    am = "voice"
+    if opts["music"] and os.path.exists(opts["music"]):
+        mg = opts["musicLufs"] - (lufs(opts["music"]) or opts["musicLufs"])
+        ins += ["-stream_loop", "-1", "-i", opts["music"]]
+        g += [f"[{ai + 1}:a]atrim=0:{total:.3f},asetpts=PTS-STARTPTS,aresample={R},aformat=channel_layouts=stereo,volume={mg:.2f}dB,afade=t=in:d=3,afade=t=out:st={max(0, total - 4):.3f}:d=4[mus]",
+              "[voice][mus]amix=inputs=2:duration=first:normalize=0[aout]"]; am = "aout"
+    graph = os.path.join(d, "_graph.txt"); open(graph, "w").write(";\n".join(g))
+    part = out + ".part.mp4"
+    cmd = [exe, "-y", "-v", "error", "-nostdin", "-progress", "pipe:1", *ins, "-/filter_complex", graph, "-map", "[v]", "-map", f"[{am}]", "-r", str(FPS), *enc,
+           "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-t", f"{total:.3f}", "-movflags", "+faststart", part]
+    log = open(os.path.join(d, "_render.log"), "w+")
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log, text=True)
+    for line in p.stdout:
+        if line.startswith("out_time_us="):
+            try: t = int(line.split("=")[1]) / 1e6
+            except ValueError: continue
+            say(f"video {t / 60:.1f} of {total / 60:.1f} min", 0.1 + 0.88 * min(1, t / total))
+    if p.wait():
+        log.seek(0); raise SystemExit("ffmpeg failed: " + log.read()[-600:])
+    got = duration(part)
+    if abs(got - total) > 0.5: raise SystemExit(f"the video came out {got:.1f} s long instead of {total:.1f} s")
+    n = captions(ed["words"], ps, os.path.splitext(out)[0] + ".srt")
+    os.replace(part, out)
+    for f in (wav, graph, log.name): os.path.exists(f) and os.remove(f)
+    say(f"done: {total / 60:.1f} min, {n} captions", 1)
+
+
+if __name__ == "__main__":
+    av = sys.argv[1:]; o = dict(OPTS)
+    if "--opts" in av: k = av.index("--opts"); o.update(json.loads(av[k + 1])); del av[k:k + 2]
+    if len(av) == 2 and av[0] == "analyze": analyze(av[1], o)
+    elif len(av) == 3 and av[0] == "render": render(av[1], av[2], o)
+    else: raise SystemExit(__doc__)

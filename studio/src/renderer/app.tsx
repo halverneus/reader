@@ -7,6 +7,7 @@ import { PostView } from "./views/post";
 import { SettingsView } from "./views/settings";
 import { VoiceView } from "./views/voice";
 import { GesturesView } from "./views/gestures";
+import { TeachView } from "./views/teach";
 import { loadScriptFile } from "./script-io";
 import { startAutorun } from "./runner";
 
@@ -18,6 +19,7 @@ const TABS: { id: Tab; label: string; key: string }[] = [
   { id: "voice", label: "Voice", key: "5" },
   { id: "gestures", label: "Gestures", key: "6" },
   { id: "settings", label: "Settings", key: "7" },
+  { id: "teach", label: "Teach", key: "8" },
 ];
 
 export function App() {
@@ -36,7 +38,7 @@ export function App() {
     })();
     const offPlay = window.studio.on("tts:play", (b64: string) => { new Audio("data:audio/wav;base64," + b64).play().catch(() => {}); });
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && /^[1-7]$/.test(e.key)) { e.preventDefault(); setState({ tab: TABS[+e.key - 1].id }); }
+      if ((e.ctrlKey || e.metaKey) && /^[1-8]$/.test(e.key)) { e.preventDefault(); setState({ tab: TABS[+e.key - 1].id }); }
     };
     window.addEventListener("keydown", onKey);
     return () => { window.removeEventListener("keydown", onKey); offPlay(); };
@@ -60,6 +62,7 @@ export function App() {
         {s.tab === "voice" && <VoiceView />}
         {s.tab === "gestures" && <GesturesView />}
         {s.tab === "settings" && <SettingsView />}
+        {s.tab === "teach" && <TeachView />}
       </main>
       {s.toast && <div class={"toast " + s.toast.kind + (s.toast.sticky ? " sticky" : "")} onClick={() => s.toast?.sticky && setState({ toast: null })} title={s.toast.sticky ? "Click to dismiss" : undefined}>{s.toast.msg}</div>}
     </div>
