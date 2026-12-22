@@ -2,7 +2,7 @@
 
 numpy and the speech model live in uv's environment, not here, so numpy is replaced by a stub that knows the one thing the
 cut math asks of it. Nothing here opens a microphone, a camera or a screen."""
-import os, re, shutil, subprocess, sys, unittest
+import os, re, shutil, subprocess, sys, tempfile, unittest
 from unittest import mock
 
 
@@ -58,6 +58,34 @@ class FrameSelection(unittest.TestCase):
                             "-fps_mode", "passthrough", "-f", "null", "-"], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr[-300:])
         self.assertEqual(int(re.findall(r"frame=\s*(\d+)", r.stderr)[-1]), sum(T.length(p) for p in ps))
+
+
+class Captions(unittest.TestCase):
+    def srt(self, words, ps):
+        """[(start, end, text)] in seconds, read back from the file."""
+        with tempfile.TemporaryDirectory() as d:
+            T.captions(words, ps, os.path.join(d, "x.srt"))
+            with open(os.path.join(d, "x.srt")) as f: blocks = f.read().strip().split("\n\n")
+        sec = lambda t: sum(int(v) * k for v, k in zip(re.split("[:,]", t), (3600, 60, 1, 0.001)))
+        out = []
+        for b in blocks:
+            _n, times, text = b.split("\n", 2); a, e = times.split(" --> "); out.append((sec(a), sec(e), text))
+        return out
+
+    def test_times_follow_the_cuts_and_the_speed_ups(self):
+        ps = T.pieces(60, [cut(5, 10), fast(20, 30, 8)])
+        w = lambda t, s: {"w": t, "s": s, "e": s + 0.4, "u": 0}
+        got = self.srt([w("before", 2), w("gone", 7), w("after", 12), w("later", 40)], ps)
+        self.assertEqual([t for _, _, t in got], ["before", "after", "later"])
+        fast_len = 38 / 30   # 300 frames, every 8th kept
+        for (a, _, _), want in zip(got, (2.02, 7.02, 40.02 - 5 - 10 + fast_len)): self.assertAlmostEqual(a, want, delta=0.002)
+
+    def test_a_time_just_under_a_whole_second_does_not_jump_back(self):
+        # 1.9996 s was written as 00:00:01,000, almost a second early
+        a, e, _ = self.srt([{"w": "hi", "s": 1.9796, "e": 2.4, "u": 0}], T.pieces(10, []))[0]
+        self.assertAlmostEqual(a, 2.0, delta=0.002)
+        a, e, _ = self.srt([{"w": "hi", "s": 59.9796, "e": 60.4, "u": 0}], T.pieces(70, []))[0]
+        self.assertAlmostEqual(a, 60.0, delta=0.002)
 
 
 if __name__ == "__main__":

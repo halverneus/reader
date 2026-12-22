@@ -270,7 +270,9 @@ def captions(words, ps, path):
         if cur is None: cur = {"s": a, "e": b, "t": w["w"]}
         else: cur["t"] += " " + w["w"]; cur["e"] = b
     if cur: cues.append(cur)
-    ts = lambda x: "%02d:%02d:%02d,%03d" % (x // 3600, x // 60 % 60, x % 60, round(x % 1 * 1000) % 1000)
+    def ts(x):
+        ms = round(x * 1000)   # round first, then split: 1.9996 s is 2,000 and not 1,000
+        return "%02d:%02d:%02d,%03d" % (ms // 3600000, ms // 60000 % 60, ms // 1000 % 60, ms % 1000)
     def wrap(t):
         if len(t) <= 42: return t
         sp = [m.start() for m in re.finditer(" ", t)]
