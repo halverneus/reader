@@ -141,7 +141,10 @@ def find_redos(words, marks, spans):
         near = [k for k in range(first, len(words)) if words[k]["s"] < t + 4]
         j = next((k for k in near if opening(k, k, 0) is not None), None)
         if j is None: j = next((k for k in near if k == 0 or words[k]["s"] - words[k - 1]["e"] >= 0.35), first)
-        cues.append((j, j, True, "Redo button"))
+        # pressed and said: one redo. Two cues here would cut up to "redo that" and leave the words themselves in the video
+        both = next((n for n, c in enumerate(cues) if c[0] <= j < c[1]), None)
+        if both is None: cues.append((j, j, True, "Redo button"))
+        else: cues[both] = (*cues[both][:2], True, cues[both][3])   # and the press settles whether he meant it
     out, floor = [], 0
     for i, j, sure, why in sorted(set(cues)):
         if i < floor or (i == j == floor and out): continue   # the second one is a press that goes with a spoken "redo that"
@@ -157,7 +160,7 @@ def find_redos(words, marks, spans):
             q = i - 1   # no repeat found: go back to the last pause or sentence end
             while q > floor and words[q]["s"] - words[q - 1]["e"] < 0.35 and not re.search(r"[.?!]$", words[q - 1]["w"]): q -= 1
             q = max(floor, q)
-            out.append({"i": q, "j": j, "from": words[q]["s"], "to": words[j]["s"], "on": sure and q < i, "note": f"{why}; the retake starts differently, so check where this cut begins"})
+            out.append({"i": q, "j": j, "from": words[q]["s"], "to": words[j]["s"], "on": sure and q < j, "note": f"{why}; the retake starts differently, so check where this cut begins"})
         floor = j
     return [c for c in out if c["from"] is not None]
 

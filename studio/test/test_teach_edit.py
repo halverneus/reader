@@ -117,6 +117,32 @@ class RedoCuts(unittest.TestCase):
         self.assertGreaterEqual(a, words[2]["e"])
         self.assertLessEqual(a, words[3]["s"])
 
+    def test_the_button_and_the_words_together_are_one_redo(self):
+        # button, then "redo that", then a retake that starts differently: "redo that" itself stayed in the video
+        words, spans = speech("All good here. | The loop runs from zero | redo that | Now a loop counts from one to ten.")
+        press = words[8]["s"] - 0.7   # in the pause before "redo that"
+        self.assertEqual(self.kept(words, spans, [press]), "All good here. Now a loop counts from one to ten.")
+        self.assertEqual(len(T.find_redos(words, [press], spans)), 1)
+
+    def test_the_button_does_not_shorten_the_cut_the_words_would_make(self):
+        # the retake comes more than 4 s after the press, and the flub has a pause in the middle: only its second half went
+        words, spans = speech("All good here. | The loop runs | from zero | redo that | | | | The loop runs from one to ten.")
+        press = words[8]["s"] - 0.7
+        self.assertEqual(self.kept(words, spans, [press]), "All good here. The loop runs from one to ten.")
+
+    def test_the_button_confirms_a_misheard_redo_that(self):
+        words, spans = speech("All good here. | The loop runs from zero | read that | Now a loop counts from one to ten.")
+        self.assertIn("read that", self.kept(words, spans))   # on its own it is only proposed
+        self.assertEqual(self.kept(words, spans, [words[8]["s"] - 0.7]), "All good here. Now a loop counts from one to ten.")
+
+    def test_redo_that_said_twice_goes_twice(self):
+        words, spans = speech("All good here. | The loop runs from zero | redo that | redo that | The loop runs from one to ten.")
+        self.assertEqual(self.kept(words, spans), "All good here. The loop runs from one to ten.")
+
+    def test_the_button_alone(self):
+        words, spans = speech("All good here. | The loop runs from zero | The loop runs from one to ten.")
+        self.assertEqual(self.kept(words, spans, [words[7]["e"] + 0.3]), "All good here. The loop runs from one to ten.")
+
     def test_a_cut_after_a_pause_leaves_a_breath(self):
         words, spans = speech("All good here. | The loop runs from zero | redo that | The loop runs from one to ten.")
         c, = T.find_redos(words, [], spans)
