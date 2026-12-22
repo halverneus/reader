@@ -241,6 +241,14 @@ def pieces(dur, edits):
 length = lambda p: (p[1] - p[0] + p[2] - 1) // p[2]
 
 
+def select_expr(ps):
+    """The frames to keep, for ffmpeg's select. Added up in halves: ffmpeg nests a+b+c+… one level per term and gives up at
+    about 100 ("Cannot allocate memory"), which is fewer cuts than an ordinary lesson has."""
+    terms = [f"between(n\\,{a}\\,{b - 1})" + (f"*not(mod(n-{a}\\,{st}))" if st > 1 else "") for a, b, st in ps]
+    while len(terms) > 1: terms = [f"({'+'.join(terms[i:i + 2])})" for i in range(0, len(terms), 2)]
+    return terms[0]
+
+
 def to_output(ps):
     starts, t = [], 0
     for p in ps: starts.append(t); t += length(p)
@@ -306,8 +314,7 @@ def render(d, out, opts):
         x = f"{m}" if c.endswith("l") else f"W-w-{m}"; y = f"{m}" if c.startswith("t") else f"H-h-{m}"
         g += [f"[1:v]setpts=PTS-({s['camOff']:.4f})/TB,fps={FPS}:start_time=0,scale={w}:-2,format=yuv420p[cam]", f"[{last}][cam]overlay=x={x}:y={y}:eof_action=pass[mix]"]; last = "mix"
     ai = ins.count("-i"); ins += ["-i", wav]
-    expr = "+".join(f"between(n\\,{p[0]}\\,{p[1] - 1})" + (f"*not(mod(n-{p[0]}\\,{p[2]}))" if p[2] > 1 else "") for p in ps)
-    g.append(f"[{last}]select='{expr}',setpts=N/({FPS}*TB)[v]")
+    g.append(f"[{last}]select='{select_expr(ps)}',setpts=N/({FPS}*TB)[v]")
     g.append(f"[{ai}:a]volume={gain:.2f}dB,alimiter=limit=0.84:level=0:latency=1,aformat=channel_layouts=stereo[voice]")
     am = "voice"
     if opts["music"] and os.path.exists(opts["music"]):
