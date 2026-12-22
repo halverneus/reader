@@ -186,7 +186,8 @@ def motion(s):
         if len(b) < W * H: break
         f = np.frombuffer(b, np.uint8).astype(np.int16)
         out.append(0 if prev is None else int((np.abs(f - prev) > 14).sum())); prev = f
-    p.wait()
+    # half a scan looks like a still screen, and typing on a still screen is cut instead of played fast
+    if p.wait() or not out: raise SystemExit("could not read the screen recording to the end")
     return np.array(out), R
 
 

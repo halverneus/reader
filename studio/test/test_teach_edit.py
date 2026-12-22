@@ -150,6 +150,26 @@ class RedoCuts(unittest.TestCase):
         self.assertAlmostEqual(a, words[3]["s"] - 0.4); self.assertAlmostEqual(b, c["to"] - 0.2)
 
 
+class ScreenMotion(unittest.TestCase):
+    def scan(self, ffmpeg):
+        """motion() with this Python source standing in for ffmpeg."""
+        still = mock.MagicMock(); still.__gt__ = lambda *_: mock.Mock(sum=lambda: 0)   # no pixel differs
+        popen, box = subprocess.Popen, {}
+        def start(_cmd, **kw): box["p"] = popen([sys.executable, "-c", ffmpeg], **kw); return box["p"]
+        self.addCleanup(lambda: box["p"].stdout.close())
+        with mock.patch.object(T.subprocess, "Popen", start), mock.patch.multiple(T.np, array=list, abs=lambda _: still): return T.motion({"desk": "desktop.mkv"})
+    FRAMES = "import sys; sys.stdout.buffer.write(bytes(480 * 270 * 3)); sys.stdout.flush()"
+
+    def test_a_whole_recording(self):
+        steps, rate = self.scan(self.FRAMES)
+        self.assertEqual((len(steps), rate), (3, 4))
+
+    def test_a_scan_that_stops_early_is_an_error_and_not_a_still_screen(self):
+        # it used to pass for a screen where nothing moves, and silent typing was then cut out as a pause
+        for ffmpeg in (self.FRAMES + "; sys.exit(1)", "import sys; sys.exit(1)", ""):
+            with self.assertRaises(SystemExit): self.scan(ffmpeg)
+
+
 class RenderCleansUp(unittest.TestCase):
     """render() with the sound faked and a stand-in for the ffmpeg that writes the video."""
     def setUp(self):
