@@ -170,6 +170,27 @@ class ScreenMotion(unittest.TestCase):
             with self.assertRaises(SystemExit): self.scan(ffmpeg)
 
 
+class Opening(unittest.TestCase):
+    """The first word is heard at 2.067 s or later, once the thumbnail is gone."""
+    def first_word(self, at, edits):
+        words = [{"w": "Hi", "s": at, "e": at + 0.3}]
+        edits, pre = T.opening(edits, words, 20, 0.3); f, _ = T.to_output(T.pieces(20, edits))
+        return f(at) + pre / T.FPS, pre / T.FPS
+
+    def test_silence_before_the_first_word_is_used(self):
+        word, pre = self.first_word(3.0, [cut(0, 2.7)])
+        self.assertAlmostEqual(word, 2.067, delta=0.04); self.assertAlmostEqual(pre, 1.0, delta=0.04)
+
+    def test_a_word_right_away_holds_the_thumbnail_longer(self):
+        word, pre = self.first_word(0.1, [])
+        self.assertAlmostEqual(word, 2.067, delta=0.04); self.assertGreater(pre, 1.9)
+
+    def test_captions_wait_for_it_too(self):
+        with tempfile.TemporaryDirectory() as d:
+            T.captions([{"w": "Hi", "s": 1.0, "e": 1.4, "u": 0}], T.pieces(10, []), os.path.join(d, "x.srt"), 2.0)
+            with open(os.path.join(d, "x.srt")) as f: self.assertIn("00:00:03,020 -->", f.read())
+
+
 class Camera(unittest.TestCase):
     RECTS = {"full": {"x": 0, "y": 0, "w": 1920, "h": 1080}, "br": {"x": 1152, "y": 648, "w": 768, "h": 432}, "bl": {"x": 0, "y": 648, "w": 768, "h": 432}}
     KEY = {"color": "#00ff01", "similarity": 0.4, "smoothness": 0.08, "spill": 0.5}

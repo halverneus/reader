@@ -254,6 +254,14 @@ kbd{font-family:var(--mono);font-size:10px;color:var(--dim);margin-left:6px}
 .teach-take{border:1px solid var(--line);border-radius:8px;font-size:13px}
 .teach-take .head{padding:8px 10px;cursor:pointer}.teach-take.open .head{border-bottom:1px solid var(--line)}
 .teach-take .body{padding:10px;display:flex;flex-direction:column;gap:10px}
-.teach-take .cut{border-left:3px solid var(--line2);padding-left:8px;display:flex;flex-direction:column;gap:4px}
-.teach-take .cut.redo{border-color:var(--amber)}.teach-take .cut.off{opacity:.55}.teach-take .note{font-size:12px}
-.teach-take .said s{color:var(--dim)}
+.teach-take .note{font-size:12px}
+.said-list{max-height:55vh;overflow:auto;display:flex;flex-direction:column;border:1px solid var(--line);border-radius:6px}
+.said-list .line{display:grid;grid-template-columns:18px 52px minmax(0,1fr);gap:6px;align-items:start;padding:5px 8px;border-left:3px solid transparent;line-height:1.45}
+.said-list .line.out .txt{text-decoration:line-through;color:var(--dim)}.said-list .line.out{background:rgba(231,76,60,.07)}
+.said-list .line i{color:var(--dim)}.said-list .line.redo{border-color:var(--amber)}.said-list .line.at{background:rgba(63,201,192,.16)}
+.teach .go{background:none;border:none;color:var(--teal);cursor:pointer;font:inherit;font-size:12px;padding:0;white-space:nowrap;text-align:left}.said-list .line div .go{margin-left:8px}
+.viewer{display:flex;flex-direction:column;gap:6px}.viewer .pic{position:relative;aspect-ratio:16/9;background:#0b0d14;border-radius:6px;overflow:hidden;cursor:pointer}
+.viewer video{position:absolute;left:0;top:0;width:100%;height:100%;object-fit:fill}.viewer input[type=range]{flex:1;min-width:0}
+.teach-links{font-size:13px;border-top:1px solid var(--line);padding-top:10px}.teach-links summary{cursor:pointer;font-weight:600}.teach-links>*{margin-bottom:8px!important}
+.teach-links textarea{width:100%;box-sizing:border-box;background:#0d0f17;border:1px solid var(--line);border-radius:6px;color:inherit;padding:6px 8px;font:inherit}
+.teach-links .found{display:flex;flex-direction:column;gap:4px}

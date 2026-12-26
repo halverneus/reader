@@ -84,10 +84,18 @@ Settings → **Run checks** tests all of the above.
       for takes, camera freezes, and speed-ups. Opens in Kdenlive from the session folder and `Videos/Projects/<Course>/`.
 4. **Teach** tab (⌃8): record a lesson without a script. Pick a lesson, teach from its page, press Stop. After a flub, pause,
    say "redo that", pause, and start the sentence again (or press *Redo that*). `recorder/teach_edit.py` (run by `uv`)
-   then lists the cuts: flubs, long silences, and silent typing played fast. Untick any you disagree with, then *Make the video*
-   writes an MP4 and an SRT to `post.renderDir`. The recordings are never changed. Uploading is by hand.
+   then lists the cuts: flubs, long silences, and silent typing played fast. Open a recording to see everything that was said with the
+   cuts in between: checked = in the video, unchecked = not in it. ▶ plays that part; *as edited* plays across a cut. Choices are
+   saved in `edit.json` as you click, and every render reads them. *Make the video* writes an MP4 and an SRT to
+   `post.renderDir`. The recordings are never changed.
+   Record as many as you like in a row, then *Make all N videos* does every recording that has no video, or whose cuts changed
+   since, one at a time; the computer stays awake, and one failure does not stop the rest. Finding cuts gives way to a new
+   recording and starts over after it. A render does not: wait or cancel it.
+   Videos open on the course thumbnail with the timing of the full productions (solid for 1 s, gone at 1.6 s, first word at 2.1 s).
+   Uploading is by hand (YouTube locks uploads from unaudited API projects to private). Then paste the links under *Put the
+   videos on the lesson pages*: each video's title is looked up, matched to its lesson, and put on the page after you confirm.
    *Position* is where the camera starts: a corner (Dev's size and place from the Record tab) or full screen over the
-   background. While recording, *Move to…* (or F) switches between the two, and the video switches at the same moment. The
+   background. *F moves to* is the corner used when you leave full screen. While recording, *Move to…* (or F, with Studio in front) switches between the two, and the video switches at the same moment. The
    green screen is cut out of the preview and the video by the same key (Settings → Capture).
    The mic meter (here and on the Record tab) shows dB below clipping: set the gain so your loudest speech peaks in the green
    zone, -12 to -6 dB. It says how far to turn it.

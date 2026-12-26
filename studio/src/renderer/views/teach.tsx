@@ -5,11 +5,8 @@ import { MicMeter } from "../components/mic-meter";
 import { KeyedMonitor } from "../components/sources";
 import { camRect, SPOTS, startSpot, type CamSpot } from "../../shared/teach";
 
-const call = (ch: string, ...a: any[]) => window.studio.invoke(ch, ...a);
-const fail = (e: any) => toast(String(e?.message ?? e).replace(/^Error invoking remote method '[^']*': (Error: )?/, ""), "error");
-const mmss = (s: number) => Math.floor(s / 60) + ":" + String(Math.floor(s % 60)).padStart(2, "0");
-const label = (l: any) => l.week + " / " + l.lesson;
-const KIND: Record<string, string> = { redo: "Flub", pause: "Pause", fast: "Sped up" };
+import { call, fail, mmss, Recording } from "./teach-recording";
+import { YouTubeLinks } from "./teach-links";
 
 export function TeachView() {
   const { config } = useStore();
@@ -28,6 +25,8 @@ export function TeachView() {
   const [devs, setDevs] = useState<any>({ cams: [], mics: [] });
   const [moved, setMoved] = useState<{ dir: string; spot: CamSpot } | null>(() => { try { return JSON.parse(localStorage.getItem("teach.spot") ?? "null"); } catch { return null; } });
   const t = config?.teach ?? {};
+  const rendering = prog?.state === "running" && prog.phase === "render", queue: string[] = prog?.queue ?? [];
+  const todo = sessions.filter((s) => !s.lost && (!s.video || s.stale));
   // while recording, the camera is where this take last put it; the setting is only where the next take starts
   const spot: CamSpot = rec && moved?.dir === rec.dir ? moved.spot : startSpot(t), other: CamSpot = spot === "full" ? t.corner ?? "br" : "full";
   const place = (dir: string, to: CamSpot, at: number) => { call("session:event", { kind: "cam", to, t: at }); const m = { dir, spot: to }; localStorage.setItem("teach.spot", JSON.stringify(m)); setMoved(m); };
@@ -101,8 +100,8 @@ export function TeachView() {
             {t.camera && <div class="row"><span class="muted">Camera: {SPOTS[spot].toLowerCase()}</span><span style="flex:1" /><button class="btn sm" onClick={() => place(rec.dir, other, Date.now())} title="The finished video switches at this moment (F)">Move to {SPOTS[other].toLowerCase()}</button></div>}
             <p class="muted">Flubbed it? Pause, say <b>“redo that”</b>, pause, and start the sentence again.</p>
           </> : <>
-            <button class="btn rec big" disabled={busy || !!why || prog?.state === "running"} onClick={start}>● Record</button>
-            {(why || prog?.state === "running") && <p class="muted">{prog?.state === "running" ? "Waiting for the clean-up to finish." : "Not yet: " + why + "."}</p>}
+            <button class="btn rec big" disabled={busy || !!why || rendering} onClick={start}>● Record</button>
+            {(why || rendering) && <p class="muted">{rendering ? "A video is being made. Recording now would drop frames: wait, or cancel it below." : "Not yet: " + why + "."}</p>}
           </>}
         </div>
         <div class="teach-mon">
@@ -115,15 +114,21 @@ export function TeachView() {
           <label>Mic<select value={config?.capture?.micDevice ?? ""} onChange={(e: any) => set({ capture: { micDevice: e.currentTarget.value } })}><option value="">System default</option>{devs.mics.map((m: any) => <option value={m.id}>{m.label}</option>)}</select></label>
           <label>Camera<select value={t.camera ? config?.capture?.camDevice : ""} onChange={(e: any) => set(e.currentTarget.value ? { teach: { camera: true }, capture: { camDevice: e.currentTarget.value } } : { teach: { camera: false } })}><option value="">No camera</option>{devs.cams.map((c: any) => <option value={c.id}>{c.label}</option>)}{t.camera && !devs.cams.some((c: any) => c.id === config?.capture?.camDevice) && <option value={config?.capture?.camDevice}>{config?.capture?.camDevice} (not connected)</option>}</select></label>
           {t.camera && <label title="Where the camera starts. While recording, a button (or F) moves it between full screen and the corner.">Position<select value={startSpot(t)} onChange={(e: any) => { const s = e.currentTarget.value; set({ teach: s === "full" ? { full: true } : { full: false, corner: s } }); }}>{Object.entries(SPOTS).map(([s, name]) => <option value={s}>{name}</option>)}</select></label>}
-          {t.camera && t.full && <label title="Where the camera goes when you leave full screen">Then<select value={t.corner} onChange={(e: any) => set({ teach: { corner: e.currentTarget.value } })}>{Object.entries(SPOTS).filter(([s]) => s !== "full").map(([s, name]) => <option value={s}>{name}</option>)}</select></label>}
+          {t.camera && t.full && <label title="You start full screen. Press F, or the Move button that appears while recording, and the camera goes here.">F moves to<select value={t.corner} onChange={(e: any) => set({ teach: { corner: e.currentTarget.value } })}>{Object.entries(SPOTS).filter(([s]) => s !== "full").map(([s, name]) => <option value={s}>{name}</option>)}</select></label>}
           {t.camera && <label>Backdrop<span><input type="checkbox" checked={t.greenScreen !== false} onChange={(e: any) => set({ teach: { greenScreen: e.currentTarget.checked } })} /> cut out the green screen</span></label>}
+          <label title="The course's picture opens the video and fades into it, like the full productions">Opening<span><input type="checkbox" checked={t.thumbnail !== false} onChange={(e: any) => set({ teach: { thumbnail: e.currentTarget.checked } })} /> start with the course thumbnail</span></label>
           <label>Music<span><input type="checkbox" checked={!!t.music} onChange={(e: any) => set({ teach: { music: e.currentTarget.checked } })} /> quiet background music</span></label>
         </fieldset>
-        {prog && prog.state === "running" && <div class="teach-prog"><div class="row"><span>{prog.msg}</span><span style="flex:1" /><button class="btn sm" onClick={() => call("teach:cancel")}>Cancel</button></div><div class="bar"><i style={{ width: (prog.p ?? 0) * 100 + "%" }} /></div></div>}
-        {prog && prog.state === "failed" && <div class="teach-prog" style="color:var(--rose)">{prog.msg}</div>}
-        <h4>Recordings</h4>
+        {prog && (prog.state === "running" || prog.state === "waiting") && <div class="teach-prog">
+          <div class="row"><span>{prog.state === "running" && <b>{sessions.find((s) => s.dir === prog.dir)?.name.split(" / ").slice(1).join(" / ")}: </b>}{prog.msg}</span><span style="flex:1" /><button class="btn sm" onClick={() => call("teach:cancel")}>Cancel{queue.length > 1 || (queue.length && prog.state === "running") ? " all" : ""}</button></div>
+          {prog.state === "running" && <div class="bar"><i style={{ width: (prog.p ?? 0) * 100 + "%" }} /></div>}
+          {prog.state === "running" && queue.length > 0 && <span class="muted">{queue.length} more after this one</span>}
+        </div>}
+        {prog && prog.state === "failed" && prog.msg !== "cancelled" && <div class="teach-prog" style="color:var(--rose)">{prog.msg}</div>}
+        <div class="row"><h4>Recordings</h4><span style="flex:1" />{todo.length > 0 && !rec && <button class="btn primary sm" onClick={() => call("teach:runAll").catch(fail)} title={"One after another, with the cuts as they are now; the computer stays awake until they are done:\n" + todo.map((s) => s.name).join("\n")}>{todo.length === 1 ? "Make the 1 waiting video" : "Make all " + todo.length + " videos"}</button>}</div>
         {!sessions.length && <p class="muted">Nothing yet. When you press Stop, the recording shows up here with its cuts listed.</p>}
-        {sessions.map((s) => <Recording key={s.dir} s={s} open={open === s.dir} toggle={() => setOpen(open === s.dir ? null : s.dir)} working={prog?.state === "running"} stamp={prog?.state + (prog?.dir ?? "")} refresh={refresh} />)}
+        {sessions.map((s) => <Recording key={s.dir} s={s} open={open === s.dir} toggle={() => setOpen(open === s.dir ? null : s.dir)} state={prog?.state === "running" && prog.dir === s.dir ? "working" : queue.includes(s.dir) ? "waiting" : ""} busy={!!rec} refresh={refresh} />)}
+        <YouTubeLinks lessons={lessons} linked={refresh} />
       </aside>
     </div>
   );
@@ -145,49 +150,4 @@ function LessonPage({ page }: { page: string }) {
     return () => { live = false; };
   }, [page]);
   return <div class="teach-doc" ref={ref} />;
-}
-
-function Recording({ s, open, toggle, working, stamp, refresh }: { s: any; open: boolean; toggle: () => void; working: boolean; stamp: string; refresh: () => void }) {
-  const [ed, setEd] = useState<any>(null);
-  const audio = useRef<HTMLAudioElement>(null); const jump = useRef<any>(null);
-  useEffect(() => { if (open) call("teach:edits", s.dir).then(setEd).catch(fail); }, [open, stamp]);
-  const play = (e: any, cut: boolean) => {
-    const a = audio.current; if (!a) return; const o = ed.micOffset;
-    jump.current = { from: cut ? e.from + o : null, to: e.to + o, end: e.to + o + 2.5 };
-    a.currentTime = Math.max(0, e.from + o - 2.5); a.play().catch(fail);
-  };
-  const tick = () => { const a = audio.current, j = jump.current; if (!a || !j) return; if (j.from != null && a.currentTime >= j.from && a.currentTime < j.to) a.currentTime = j.to; else if (a.currentTime >= j.end) a.pause(); };
-  useEffect(() => { if (!open) return; const i = setInterval(tick, 20); return () => clearInterval(i); }, [open]);
-  const flip = async (e: any) => {
-    const on = !e.on;
-    try { await call("teach:toggle", s.dir, e.id, on); } catch (err) { fail(err); return; }
-    setEd((o: any) => ({ ...o, edits: o.edits.map((x: any) => (x.id === e.id ? { ...x, on } : x)) }));
-  };
-  const saved = ed ? ed.edits.filter((e: any) => e.on).reduce((n: number, e: any) => n + (e.to - e.from) * (e.kind === "fast" ? 1 - 1 / e.speed : 1), 0) : 0;
-  const order = ed ? [...ed.edits.filter((e: any) => e.kind === "redo"), ...ed.edits.filter((e: any) => e.kind !== "redo")] : [];
-  return (
-    <div class={"teach-take" + (open ? " open" : "")}>
-      <div class="row head" onClick={toggle}><b>{s.name.split(" / ").slice(1).join(" / ")}</b><span style="flex:1" /><span class="muted">{s.video ? "video ready" : s.analyzed ? "check the cuts" : mmss(s.seconds)}</span></div>
-      {open && <div class="body">
-        <div class="muted">{new Date(s.startedAt).toLocaleString()} · {mmss(s.seconds)}{ed && " → about " + mmss(ed.duration - saved)}</div>
-        {s.lost && <div style="color:var(--rose)">Recording was interrupted: {s.lost}</div>}
-        <div class="row" style="flex-wrap:wrap">
-          {!ed && <button class="btn primary sm" disabled={working} onClick={() => call("teach:run", s.dir, "analyze").catch(fail)}>Find the cuts</button>}
-          {ed && <button class="btn primary sm" disabled={working} onClick={() => call("teach:run", s.dir, "render").catch(fail)}>{s.video ? "Make the video again" : "Make the video"}</button>}
-          {s.video && <button class="btn sm" onClick={() => call("shell:openPath", s.video)}>Watch</button>}
-          {s.video && <button class="btn sm" onClick={() => call("teach:reveal", s.video)}>Show file</button>}
-          <span style="flex:1" />
-          <button class="btn sm" disabled={working} onClick={() => call("teach:trash", s.dir).then(refresh).catch(fail)} title="Moves the recording to the Trash. A finished video stays.">Trash</button>
-        </div>
-        {ed && <audio ref={audio} src={"file://" + ed.mic.split("/").map(encodeURIComponent).join("/")} preload="metadata" />}
-        {order.map((e: any) => <div class={"cut " + e.kind + (e.on ? "" : " off")} key={e.id}>
-          <label><input type="checkbox" checked={e.on} onChange={() => flip(e)} /> <b>{KIND[e.kind]}</b> <span class="mono muted">{mmss(e.from)} · {(e.to - e.from).toFixed(1)} s</span></label>
-          {e.text && <div class="said"><s>{e.text}</s> {e.next && <span>{e.next}…</span>}</div>}
-          {(e.kind === "redo" || e.kind === "fast") && <div class="muted note">{e.note}</div>}
-          {e.kind === "redo" && <div class="row"><button class="btn sm" onClick={() => play(e, true)}>▶ With the cut</button><button class="btn sm" onClick={() => play(e, false)}>▶ Original</button></div>}
-        </div>)}
-        {ed && !order.length && <p class="muted">No flubs and no long pauses found.</p>}
-      </div>}
-    </div>
-  );
 }

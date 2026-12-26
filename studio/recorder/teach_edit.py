@@ -21,8 +21,11 @@ import difflib, json, os, re, signal, subprocess, sys, time
 import numpy as np
 
 SR, FPS = 16000, 30
+# the opening of the full productions (shared/timeline.ts, kdenlive.ts): the picture starts under the thumbnail at 1.0 s, the
+# thumbnail is solid to 1.067 s and gone at 1.567 s, and the first word is at 2.067 s
+THUMB_AT, THUMB_FADE_AFTER, THUMB_FADE, THUMB_LEAD = 1.0, 0.067, 0.5, 1.067
 OPTS = {"pause": 1.2, "keep": 0.3, "fastMin": 3.0, "model": "small.en", "music": "", "musicLufs": -38.0, "voiceLufs": -15.0,
-        "camera": True, "spot": "br", "key": None,
+        "thumbnail": "", "camera": True, "spot": "br", "key": None,
         "rects": {"full": {"x": 0, "y": 0, "w": 1920, "h": 1080}, "br": {"x": 1152, "y": 648, "w": 768, "h": 432}}}
 
 
@@ -275,8 +278,19 @@ def to_output(ps):
     return f, t / FPS
 
 
-def captions(words, ps, path):
-    at, total = to_output(ps); cues, cur = [], None
+def opening(edits, words, dur, keep):
+    """(edits, frames of thumbnail before the picture starts) so that the first word waits for the thumbnail to be gone. Uses the
+    silence before the first word when there is enough of it, and holds the thumbnail longer when there is not."""
+    edits = [dict(e) for e in edits]
+    for e in edits:
+        if e["on"] and e["kind"] == "pause" and e["from"] <= 0: e["to"] = max(0.0, e["to"] - (THUMB_LEAD - keep))
+    at, _ = to_output(pieces(dur, edits)); first = next((t for t in (at(w["s"]) for w in words) if t is not None), THUMB_LEAD)
+    return edits, round((THUMB_AT + max(0.0, THUMB_LEAD - first)) * FPS)
+
+
+def captions(words, ps, path, delay=0.0):
+    at0, total = to_output(ps); total += delay; cues, cur = [], None
+    def at(sec): t = at0(sec); return None if t is None else t + delay
     for w in words:
         a, b = at(w["s"] + 0.02), at(max(w["s"] + 0.03, w["e"] - 0.02))
         if a is None: continue
@@ -366,11 +380,13 @@ def camera_graph(cam_off, spots, rects, luts, matrix):
 def render(d, out, opts):
     d, out = os.path.abspath(d), os.path.abspath(out)   # ffmpeg runs in the session folder
     s = load_session(d); ed = json.load(open(os.path.join(d, "edit.json")))
-    ps = pieces(s["dur"], ed["edits"])
+    thumb = opts["thumbnail"] if opts["thumbnail"] and os.path.exists(opts["thumbnail"]) else ""; edits, pre = ed["edits"], 0
+    if thumb: edits, pre = opening(edits, ed["words"], s["dur"], opts["keep"])
+    ps = pieces(s["dur"], edits)
     if not ps: raise SystemExit("every part of this recording is cut")
-    total = sum(length(p) for p in ps) / FPS
+    total = (sum(length(p) for p in ps) + pre) / FPS
     say(f"sound: {s['dur'] / 60:.1f} min becomes {total / 60:.1f} min", 0.02)
-    R = 48000; a = audio(s, R); spf = R // FPS; fade = np.linspace(0, 1, int(0.006 * R), dtype=np.float32); parts = []
+    R = 48000; a = audio(s, R); spf = R // FPS; fade = np.linspace(0, 1, int(0.006 * R), dtype=np.float32); parts = [np.zeros(pre * spf, np.float32)] if pre else []
     for f0, f1, st in ps:
         n = length((f0, f1, st)) * spf
         if st > 1: parts.append(np.zeros(n, np.float32)); continue   # no keyboard chatter at 8x
@@ -391,13 +407,16 @@ def render(d, out, opts):
             if opts["key"]: write_luts(opts["key"], *(os.path.join(d, f) for f in luts))
             g += camera_graph(s["camOff"], camera_spots(s["events"], base, opts, s["dur"]), opts["rects"], opts["key"] and luts, color_matrix(s["cam"])); last = "mix"
         ai = ins.count("-i"); ins += ["-i", wav]
-        g.append(f"[{last}]select='{select_expr(ps)}',setpts=N/({FPS}*TB)[v]")
+        g.append(f"[{last}]select='{select_expr(ps)}',setpts=N/({FPS}*TB)" + (f",tpad=start={pre}:start_mode=clone[body]" if thumb else "[v]"))
+        if thumb:
+            g += [f"[{ins.count('-i')}:v]scale=1920:1080:out_color_matrix=bt709:out_range=tv,format=yuva420p,fade=t=out:st={pre / FPS + THUMB_FADE_AFTER:.3f}:d={THUMB_FADE}:alpha=1[thumb]", "[body][thumb]overlay=eof_action=pass[v]"]
+            ins += ["-loop", "1", "-framerate", str(FPS), "-t", f"{pre / FPS + THUMB_FADE_AFTER + THUMB_FADE + 0.1:.3f}", "-i", thumb]
         g.append(f"[{ai}:a]volume={gain:.2f}dB,alimiter=limit=0.84:level=0:latency=1,aformat=channel_layouts=stereo[voice]")
         am = "voice"
         if opts["music"] and os.path.exists(opts["music"]):
             mg = opts["musicLufs"] - (lufs(opts["music"]) or opts["musicLufs"])
-            ins += ["-stream_loop", "-1", "-i", opts["music"]]
-            g += [f"[{ai + 1}:a]atrim=0:{total:.3f},asetpts=PTS-STARTPTS,aresample={R},aformat=channel_layouts=stereo,volume={mg:.2f}dB,afade=t=in:d=3,afade=t=out:st={max(0, total - 4):.3f}:d=4[mus]",
+            mi = ins.count("-i"); ins += ["-stream_loop", "-1", "-i", opts["music"]]
+            g += [f"[{mi}:a]atrim=0:{total:.3f},asetpts=PTS-STARTPTS,aresample={R},aformat=channel_layouts=stereo,volume={mg:.2f}dB,afade=t=in:d=3,afade=t=out:st={max(0, total - 4):.3f}:d=4[mus]",
                   "[voice][mus]amix=inputs=2:duration=first:normalize=0[aout]"]; am = "aout"
         open(graph, "w").write(";\n".join(g))
         cmd = [exe, "-y", "-v", "error", "-nostdin", "-progress", "pipe:1", *ins, "-/filter_complex", graph, "-map", "[v]", "-map", f"[{am}]", "-r", str(FPS), *enc,
@@ -413,7 +432,7 @@ def render(d, out, opts):
             log.seek(0); raise SystemExit("ffmpeg failed: " + log.read()[-600:])
         got = duration(part)
         if abs(got - total) > 0.5: raise SystemExit(f"the video came out {got:.1f} s long instead of {total:.1f} s")
-        n = captions(ed["words"], ps, os.path.splitext(out)[0] + ".srt")
+        n = captions(ed["words"], ps, os.path.splitext(out)[0] + ".srt", pre / FPS)
         os.replace(part, out)
         os.remove(log.name)
         say(f"done: {total / 60:.1f} min, {n} captions", 1)
