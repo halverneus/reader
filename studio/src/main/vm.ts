@@ -17,10 +17,12 @@ const BOXES_SOCKET = `/run/user/${process.getuid?.() ?? 1000}/.flatpak/org.gnome
 export function findVm(): Vm | null {
   const cfg = loadConfig().vm;
   const boxes = fs.existsSync(BOXES_SOCKET) ? [`qemu+unix:///session?socket=${BOXES_SOCKET}`] : [];
-  const uris = [...(cfg.uri ? [cfg.uri] : []), ...boxes, "qemu:///session", "qemu:///system"];
+  // The status line asks every 5 s. qemu:///system wants an administrator's password for each connection, so with no VM running
+  // it put up a password dialog every few seconds. It is only tried when Settings names it, and then read-only, which is free.
+  const uris = [...(cfg.uri ? [cfg.uri] : []), ...boxes, "qemu:///session"];
   for (const uri of [...new Set(uris)]) {
     try {
-      const out = execFileSync("virsh", ["-c", uri, "list", "--name"], { encoding: "utf8", timeout: 4000 });
+      const out = execFileSync("virsh", [...(uri.includes("/system") ? ["-r"] : []), "-c", uri, "list", "--name"], { encoding: "utf8", timeout: 4000 });
       const names = out.split("\n").map((s) => s.trim()).filter(Boolean);
       if (!names.length) continue;
       const domain = cfg.domain && names.includes(cfg.domain) ? cfg.domain : names[0];
