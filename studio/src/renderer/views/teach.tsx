@@ -1,6 +1,8 @@
 // Teach: pick a lesson, record yourself teaching it from its page, then let the clean-up cut the flubs and the dead air.
 import { useEffect, useRef, useState } from "preact/hooks";
 import { setState, toast, useStore } from "../store";
+import { KeyedMonitor } from "../components/sources";
+import { camRect, SPOTS, startSpot, type CamSpot } from "../../shared/teach";
 
 const call = (ch: string, ...a: any[]) => window.studio.invoke(ch, ...a);
 const fail = (e: any) => toast(String(e?.message ?? e).replace(/^Error invoking remote method '[^']*': (Error: )?/, ""), "error");
@@ -23,7 +25,11 @@ export function TeachView() {
   const [prog, setProg] = useState<any>(null);
   const [open, setOpen] = useState<string | null>(null);
   const [devs, setDevs] = useState<any>({ cams: [], mics: [] });
+  const [moved, setMoved] = useState<{ dir: string; spot: CamSpot } | null>(() => { try { return JSON.parse(localStorage.getItem("teach.spot") ?? "null"); } catch { return null; } });
   const t = config?.teach ?? {};
+  // while recording, the camera is where this take last put it; the setting is only where the next take starts
+  const spot: CamSpot = rec && moved?.dir === rec.dir ? moved.spot : startSpot(t), other: CamSpot = spot === "full" ? t.corner ?? "br" : "full";
+  const place = (dir: string, to: CamSpot, at: number) => { call("session:event", { kind: "cam", to, t: at }); const m = { dir, spot: to }; localStorage.setItem("teach.spot", JSON.stringify(m)); setMoved(m); };
 
   const refresh = () => { call("teach:sessions").then(setSessions).catch(fail); call("teach:lessons").then(setLessons).catch(fail); };
   useEffect(() => {
@@ -55,7 +61,7 @@ export function TeachView() {
   const set = async (patch: any) => setState({ config: await call("config:set", patch) });
   const start = async () => {
     setBusy(true);
-    try { const r = await call("teach:start", page); setMarks(0); setNow(Date.now()); setRec({ at: r.startedAt, dir: r.dir }); } catch (e) { fail(e); }
+    try { const r = await call("teach:start", page); if (t.camera) place(r.dir, startSpot(t), r.startedAt); setMarks(0); setNow(Date.now()); setRec({ at: r.startedAt, dir: r.dir }); } catch (e) { fail(e); }
     setBusy(false);
   };
   const stop = async () => {
@@ -65,9 +71,13 @@ export function TeachView() {
   };
   const mark = () => { call("session:event", { kind: "redo", t: Date.now() }); setMarks((n) => n + 1); };
   useEffect(() => {
-    const k = (e: KeyboardEvent) => { if (rec && e.key.toLowerCase() === "r" && !e.ctrlKey && !e.metaKey && !(e.target instanceof Element && e.target.closest("input,select,textarea"))) { e.preventDefault(); mark(); } };
+    const k = (e: KeyboardEvent) => {
+      if (!rec || e.repeat || e.ctrlKey || e.metaKey || e.altKey || (e.target instanceof Element && e.target.closest("input,select,textarea"))) return;
+      const key = e.key.toLowerCase();
+      if (key === "r") { e.preventDefault(); mark(); } else if (key === "f" && t.camera) { e.preventDefault(); place(rec.dir, other, Date.now()); }
+    };
     window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k);
-  }, [rec]);
+  }, [rec, other, t.camera]);
 
   return (
     <div class="teach">
@@ -87,6 +97,7 @@ export function TeachView() {
           {rec ? <>
             <div class="row"><span class="rec-dot" /><span class="clock">{mmss(Math.max(0, (now - rec.at) / 1000))}</span><span style="flex:1" /><span class="muted mono" style={stalled ? "color:var(--rose);font-weight:700" : ""}>{stalled ? "NOTHING IS BEING SAVED" : (bytes.n / 1e6).toFixed(0) + " MB saved"}</span></div>
             <div class="row"><button class="btn" onClick={mark} title="Same as saying it out loud (R)">Redo that{marks ? " (" + marks + ")" : ""}</button><span style="flex:1" /><button class="btn primary" disabled={busy} onClick={stop}>■ Stop</button></div>
+            {t.camera && <div class="row"><span class="muted">Camera: {SPOTS[spot].toLowerCase()}</span><span style="flex:1" /><button class="btn sm" onClick={() => place(rec.dir, other, Date.now())} title="The finished video switches at this moment (F)">Move to {SPOTS[other].toLowerCase()}</button></div>}
             <p class="muted">Flubbed it? Pause, say <b>“redo that”</b>, pause, and start the sentence again.</p>
           </> : <>
             <button class="btn rec big" disabled={busy || !!why || prog?.state === "running"} onClick={start}>● Record</button>
@@ -94,7 +105,7 @@ export function TeachView() {
           </>}
         </div>
         <div class="teach-mon">
-          <div class="thumb">{desk.thumb ? <img src={desk.thumb} /> : "no screen"}{t.camera && cam.thumb && <img class={"pip " + (t.corner ?? "br")} style={{ width: (t.camWidth ?? 0.2) * 100 + "%" }} src={cam.thumb} />}</div>
+          {desk.thumb || (t.camera && cam.thumb) ? <KeyedMonitor desk={desk.thumb} cam={t.camera ? cam.thumb : undefined} keyCfg={config?.capture?.key && { ...config.capture.key, enabled: t.greenScreen !== false }} rect={config?.dev?.rect && camRect(spot, config.dev.rect)} /> : <div class="thumb">no screen</div>}
           <div class="meter" title="Microphone"><div class="fill" style={{ transform: "scaleX(" + (mic.level ?? 0) + ")" }} /><div class="peak" style={{ left: (mic.peak ?? 0) * 100 + "%" }} /></div>
           {mic.clip && <span style="color:var(--rose);font-size:12px">Too loud: the mic is clipping</span>}
           {cap.message && <span class="muted" style="font-size:12px">{cap.message}</span>}
@@ -103,7 +114,9 @@ export function TeachView() {
           <label>Screen<button class={"btn sm" + (cap.needsPick ? " primary" : "")} onClick={() => call("capture:pick")}>{cap.needsPick ? "Pick window or screen" : "Change"}</button></label>
           <label>Mic<select value={config?.capture?.micDevice ?? ""} onChange={(e: any) => set({ capture: { micDevice: e.currentTarget.value } })}><option value="">System default</option>{devs.mics.map((m: any) => <option value={m.id}>{m.label}</option>)}</select></label>
           <label>Camera<select value={t.camera ? config?.capture?.camDevice : ""} onChange={(e: any) => set(e.currentTarget.value ? { teach: { camera: true }, capture: { camDevice: e.currentTarget.value } } : { teach: { camera: false } })}><option value="">No camera</option>{devs.cams.map((c: any) => <option value={c.id}>{c.label}</option>)}{t.camera && !devs.cams.some((c: any) => c.id === config?.capture?.camDevice) && <option value={config?.capture?.camDevice}>{config?.capture?.camDevice} (not connected)</option>}</select></label>
-          {t.camera && <label>Corner<select value={t.corner} onChange={(e: any) => set({ teach: { corner: e.currentTarget.value } })}><option value="br">Bottom right</option><option value="bl">Bottom left</option><option value="tr">Top right</option><option value="tl">Top left</option></select></label>}
+          {t.camera && <label title="Where the camera starts. While recording, a button (or F) moves it between full screen and the corner.">Position<select value={startSpot(t)} onChange={(e: any) => { const s = e.currentTarget.value; set({ teach: s === "full" ? { full: true } : { full: false, corner: s } }); }}>{Object.entries(SPOTS).map(([s, name]) => <option value={s}>{name}</option>)}</select></label>}
+          {t.camera && t.full && <label title="Where the camera goes when you leave full screen">Then<select value={t.corner} onChange={(e: any) => set({ teach: { corner: e.currentTarget.value } })}>{Object.entries(SPOTS).filter(([s]) => s !== "full").map(([s, name]) => <option value={s}>{name}</option>)}</select></label>}
+          {t.camera && <label>Backdrop<span><input type="checkbox" checked={t.greenScreen !== false} onChange={(e: any) => set({ teach: { greenScreen: e.currentTarget.checked } })} /> cut out the green screen</span></label>}
           <label>Music<span><input type="checkbox" checked={!!t.music} onChange={(e: any) => set({ teach: { music: e.currentTarget.checked } })} /> quiet background music</span></label>
         </fieldset>
         {prog && prog.state === "running" && <div class="teach-prog"><div class="row"><span>{prog.msg}</span><span style="flex:1" /><button class="btn sm" onClick={() => call("teach:cancel")}>Cancel</button></div><div class="bar"><i style={{ width: (prog.p ?? 0) * 100 + "%" }} /></div></div>}

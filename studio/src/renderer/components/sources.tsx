@@ -31,7 +31,7 @@ export function Sources({ devPos = "home" }: { devPos?: DevPos }) {
         </>}
       </div>
       {st.message && <div class="muted" style="font-size:12px;padding:0 2px">{st.message}</div>}
-      {backend !== "obs" && (thumb("desktop") || thumb("cam")) && <KeyedMonitor desk={thumb("desktop")} cam={thumb("cam")} keyCfg={config?.capture?.key} rect={config?.dev?.rect} leftX={config?.dev?.leftX ?? 0} devPos={devPos} />}
+      {backend !== "obs" && (thumb("desktop") || thumb("cam")) && <KeyedMonitor desk={thumb("desktop")} cam={thumb("cam")} keyCfg={config?.capture?.key} toggle rect={devPos === "hidden" || !config?.dev?.rect ? undefined : { ...config.dev.rect, x: devPos === "left" ? config.dev.leftX ?? 0 : config.dev.rect.x }} />}
       {st.sources.map((s) => (
         <div class="src" key={s.id ?? s.name}>
           <div class="thumb">{s.kind === "video" ? (s.thumb ? <img src={s.thumb} /> : "no signal") : <Meter level={s.level ?? 0} peak={s.peak ?? 0} />}{s.frozen && <div class="frozen">FROZEN</div>}</div>
@@ -51,9 +51,10 @@ function Meter({ level, peak }: { level: number; peak: number }) {
   return <div style="display:flex;gap:2px;align-items:flex-end;height:60%;width:80%">{Array.from({ length: bars }, (_, i) => <div style={{ flex: 1, height: `${(i + 1) / bars * 100}%`, background: i / bars < level ? (i > bars * .85 ? "var(--rose)" : i > bars * .7 ? "var(--amber)" : "var(--green)") : "#1e2230", opacity: i / bars < peak ? 1 : .7 }} />)}</div>;
 }
 
-/** What the edit will look like: the VM window with the camera keyed over Dev's corner. Preview only — the recording
- *  keeps the raw camera so the key (or the RVM matte) can be redone in post. */
-function KeyedMonitor({ desk, cam, keyCfg, rect, leftX, devPos }: { desk?: string; cam?: string; keyCfg?: KeyCfg; rect?: { x: number; y: number; w: number; h: number }; leftX: number; devPos: DevPos }) {
+/** What the edit will look like: the recorded window with the camera keyed over it at `rect` (none: no camera). Preview
+ *  only — the recording keeps the raw camera so the key (or the RVM matte) can be redone in post. `toggle` adds a checkbox
+ *  that shows the raw camera. */
+export function KeyedMonitor({ desk, cam, keyCfg, rect, toggle }: { desk?: string; cam?: string; keyCfg?: KeyCfg; rect?: { x: number; y: number; w: number; h: number }; toggle?: boolean }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const work = useRef<{ desk: HTMLImageElement; cam: HTMLImageElement; buf: HTMLCanvasElement } | null>(null);
   const [keyed, setKeyed] = useState(true);
@@ -71,22 +72,22 @@ function KeyedMonitor({ desk, cam, keyCfg, rect, leftX, devPos }: { desk?: strin
       const g = cv.getContext("2d")!; const W = cv.width, H = cv.height;
       g.fillStyle = "#0b0d14"; g.fillRect(0, 0, W, H);
       if (hasDesk) g.drawImage(w.desk, 0, 0, W, H);
-      if (!hasCam || devPos === "hidden" || !rect) return;
+      if (!hasCam || !rect) return;
       const b = w.buf; b.width = w.cam.naturalWidth; b.height = w.cam.naturalHeight;
       const bg = b.getContext("2d", { willReadFrequently: true })!;
       bg.drawImage(w.cam, 0, 0);
       if (keyed && keyCfg && keyCfg.enabled !== false) { const px = bg.getImageData(0, 0, b.width, b.height); chromaKey(px.data, keyCfg); bg.putImageData(px, 0, 0); }
       const s = W / 1920;
-      g.drawImage(b, (devPos === "left" ? leftX : rect.x) * s, rect.y * s, rect.w * s, rect.h * s);
+      g.drawImage(b, rect.x * s, rect.y * s, rect.w * s, rect.h * s);
     });
     return () => { cancelled = true; };
-  }, [desk, cam, keyed, keyCfg?.enabled, keyCfg?.color, keyCfg?.similarity, keyCfg?.smoothness, keyCfg?.spill, devPos, rect?.x, rect?.y, rect?.w, rect?.h, leftX]);
+  }, [desk, cam, keyed, keyCfg?.enabled, keyCfg?.color, keyCfg?.similarity, keyCfg?.smoothness, keyCfg?.spill, rect?.x, rect?.y, rect?.w, rect?.h]);
   return (
     <div style="position:relative">
       <canvas ref={ref} width={480} height={270} style="width:100%;aspect-ratio:16/9;border-radius:6px;display:block;background:#0b0d14;border:1px solid var(--line)" />
-      <label class="row" style="position:absolute;top:4px;right:6px;gap:4px;font-size:11px;background:rgba(11,13,20,.7);padding:1px 6px;border-radius:4px" title="Green-screen key on the preview (Settings → Capture)">
+      {toggle && <label class="row" style="position:absolute;top:4px;right:6px;gap:4px;font-size:11px;background:rgba(11,13,20,.7);padding:1px 6px;border-radius:4px" title="Green-screen key on the preview (Settings → Capture)">
         <input type="checkbox" checked={keyed} onChange={(e: any) => setKeyed(e.currentTarget.checked)} /> key
-      </label>
+      </label>}
     </div>
   );
 }

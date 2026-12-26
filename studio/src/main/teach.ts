@@ -16,6 +16,7 @@ import { recorderScript } from "./capture";
 import { broadcast } from "./index";
 import { cleanMic } from "./post/clean-audio";
 import { currentSession, startSession } from "./session";
+import { camRect, SPOTS, startSpot, type CamSpot } from "../shared/teach";
 
 export interface Lesson { page: string; course: string; week: string; lesson: string; hasVideo: boolean; recorded: boolean }
 export interface TeachRow { dir: string; name: string; startedAt: number; seconds: number; analyzed: boolean; video: string | null; lost?: string }
@@ -91,7 +92,8 @@ function engine(dir: string, what: string, args: string[]): Promise<void> {
 
 function options() {
   const c = loadConfig(), t = c.teach, music = t.musicFile || path.join(c.brandingDir, "music.wav");
-  return JSON.stringify({ pause: t.pause, music: t.music && fs.existsSync(music) ? music : "", musicLufs: t.musicLufs, camera: t.camera, corner: t.corner, camWidth: t.camWidth });
+  return JSON.stringify({ pause: t.pause, music: t.music && fs.existsSync(music) ? music : "", musicLufs: t.musicLufs, camera: t.camera,
+    spot: startSpot(t), rects: Object.fromEntries((Object.keys(SPOTS) as CamSpot[]).map((s) => [s, camRect(s, c.dev.rect)])), key: t.greenScreen ? c.capture.key : null });
 }
 
 /** "CS229 Week 03 - 01 - Functions.mp4": the folder names, so the file says which page it belongs to. */

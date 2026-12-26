@@ -22,7 +22,8 @@ import numpy as np
 
 SR, FPS = 16000, 30
 OPTS = {"pause": 1.2, "keep": 0.3, "fastMin": 3.0, "model": "small.en", "music": "", "musicLufs": -38.0, "voiceLufs": -15.0,
-        "camera": True, "corner": "br", "camWidth": 0.2}
+        "camera": True, "spot": "br", "key": None,
+        "rects": {"full": {"x": 0, "y": 0, "w": 1920, "h": 1080}, "br": {"x": 1152, "y": 648, "w": 768, "h": 432}}}
 
 
 def say(msg, p=None):
@@ -255,7 +256,10 @@ length = lambda p: (p[1] - p[0] + p[2] - 1) // p[2]
 def select_expr(ps):
     """The frames to keep, for ffmpeg's select. Added up in halves: ffmpeg nests a+b+c+… one level per term and gives up at
     about 100 ("Cannot allocate memory"), which is fewer cuts than an ordinary lesson has."""
-    terms = [f"between(n\\,{a}\\,{b - 1})" + (f"*not(mod(n-{a}\\,{st}))" if st > 1 else "") for a, b, st in ps]
+    return add_up([f"between(n\\,{a}\\,{b - 1})" + (f"*not(mod(n-{a}\\,{st}))" if st > 1 else "") for a, b, st in ps])
+
+
+def add_up(terms):
     while len(terms) > 1: terms = [f"({'+'.join(terms[i:i + 2])})" for i in range(0, len(terms), 2)]
     return terms[0]
 
@@ -302,7 +306,65 @@ def lufs(path):
     return float(m[-1]) if m and float(m[-1]) > -69 else None
 
 
+# ── the camera ───────────────────────────────────────────────────────────────
+def camera_spots(events, base, opts, dur):
+    """{spot: [(first frame, end frame), ...]}. A take whose camera was moved follows the moves; otherwise it stands where the
+    setting says now, so a corner can still be changed after recording."""
+    evs = sorted((e for e in events if e.get("kind") == "cam" and e.get("to") in opts["rects"]), key=lambda e: e["t"])
+    n = int(dur * FPS); out = {}
+    if len(evs) < 2: return {opts["spot"]: [(0, n)]}
+    at = [0] + [min(n, max(0, round((e["t"] - base) / 1000 * FPS))) for e in evs[1:]] + [n]
+    for e, a, b in zip(evs, at, at[1:]):
+        if b > a: out.setdefault(e["to"], []).append((a, b))
+    return out
+
+
+def chroma_key(r, g, b, k):
+    """The Studio preview's green screen (chromaKey in sources.tsx), for one color, 0..1: (alpha, green without its spill)."""
+    h = int(k["color"].lstrip("#"), 16); kr, kg, kb = (h >> 16 & 255) / 255, (h >> 8 & 255) / 255, (h & 255) / 255
+    cbcr = lambda r, g, b: (-0.1146 * r - 0.3854 * g + 0.5 * b, 0.5 * r - 0.4542 * g - 0.0458 * b)
+    (cb, cr), (kcb, kcr) = cbcr(r, g, b), cbcr(kr, kg, kb)
+    a = min(1.0, max(0.0, (((cb - kcb) ** 2 + (cr - kcr) ** 2) ** 0.5 - k["similarity"]) / max(1e-3, k["smoothness"])))
+    a = a * a * (3 - 2 * a); m = max(r, b)
+    return a, m + (g - m) * (1 - k.get("spill", 0.5)) if a > 0 and g > m else g
+
+
+def write_luts(k, alpha, color, n=65):
+    """The key as two lookup tables for ffmpeg's lut3d. ffmpeg's own chromakey measures the distance differently, and what was
+    cut out in the preview has to be what is cut out in the video."""
+    with open(alpha, "w") as fa, open(color, "w") as fc:
+        for f in (fa, fc): f.write(f"LUT_3D_SIZE {n}\n")
+        for bi in range(n):
+            for gi in range(n):
+                for ri in range(n):
+                    r, g, b = ri / (n - 1), gi / (n - 1), bi / (n - 1); a, g2 = chroma_key(r, g, b, k)
+                    fa.write(f"{a:.5f} {a:.5f} {a:.5f}\n"); fc.write(f"{r:.5f} {g2:.5f} {b:.5f}\n")
+
+
+def color_matrix(path):
+    r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=color_space", "-of", "csv=p=0", path], capture_output=True, text=True)
+    return "bt601" if r.stdout.strip() in ("smpte170m", "bt470bg") else "bt709"
+
+
+def camera_graph(cam_off, spots, rects, luts, matrix):
+    """Filter lines that lay input 1 (the camera) over [desk], ending in [mix]. Each place is its own copy of the camera, ended
+    after its last use: keying full screen is most of the work of a render, and usually only the opening needs it."""
+    g, last = [], "desk"; names = "".join(f"[c{i}]" for i in range(len(spots)))
+    g.append(f"[1:v]setpts=PTS-({cam_off:.4f})/TB,fps={FPS}:start_time=0,split={len(spots)}{names}")
+    for i, (spot, spans) in enumerate(spots.items()):
+        x, y, w, h = (round(rects[spot][k]) // 2 * 2 for k in "xywh"); end = "mix" if i == len(spots) - 1 else f"m{i}"
+        cut = f"trim=end_frame={spans[-1][1]},"
+        if luts:
+            g += [f"[c{i}]{cut}scale={w}:{h}:in_color_matrix={matrix},format=gbrp,split[a{i}][b{i}]", f"[a{i}]lut3d=file={luts[0]},extractplanes=g[k{i}]",
+                  f"[b{i}]lut3d=file={luts[1]},scale=out_color_matrix={matrix}:out_range=tv,format=yuv420p[f{i}]", f"[f{i}][k{i}]alphamerge[p{i}]"]
+        else: g.append(f"[c{i}]{cut}scale={w}:{h},format=yuv420p[p{i}]")
+        on = add_up([f"between(n,{a},{b - 1})" for a, b in spans])
+        g.append(f"[{last}][p{i}]overlay=x={x}:y={y}:eof_action=pass:enable='{on}'[{end}]"); last = end
+    return g
+
+
 def render(d, out, opts):
+    d, out = os.path.abspath(d), os.path.abspath(out)   # ffmpeg runs in the session folder
     s = load_session(d); ed = json.load(open(os.path.join(d, "edit.json")))
     ps = pieces(s["dur"], ed["edits"])
     if not ps: raise SystemExit("every part of this recording is cut")
@@ -318,15 +380,16 @@ def render(d, out, opts):
         parts.append(x)
     voice = np.concatenate(parts)
     wav, graph, part = os.path.join(d, "_voice.wav"), os.path.join(d, "_graph.txt"), out + ".part.mp4"; p = None
+    luts = ["_key-alpha.cube", "_key-color.cube"]   # relative: lesson names have commas and quotes, which a filter would trip over
     try:
         subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "f32le", "-ar", str(R), "-ac", "1", "-i", "-", "-c:a", "pcm_f32le", wav], input=voice.tobytes(), check=True)
         gain = opts["voiceLufs"] - (lufs(wav) or opts["voiceLufs"])
         exe, enc = ff()
         ins = ["-i", s["desk"]]; g = [f"[0:v]fps={FPS}:start_time=0,format=yuv420p[desk]"]; last = "desk"
         if s["cam"] and opts["camera"]:
-            ins += ["-i", s["cam"]]; w = int(1920 * float(opts["camWidth"])) // 2 * 2; m = 24; c = opts["corner"]
-            x = f"{m}" if c.endswith("l") else f"W-w-{m}"; y = f"{m}" if c.startswith("t") else f"H-h-{m}"
-            g += [f"[1:v]setpts=PTS-({s['camOff']:.4f})/TB,fps={FPS}:start_time=0,scale={w}:-2,format=yuv420p[cam]", f"[{last}][cam]overlay=x={x}:y={y}:eof_action=pass[mix]"]; last = "mix"
+            ins += ["-i", s["cam"]]; base = s["meta"].get("recordStart") or s["meta"].get("startedAt") or 0
+            if opts["key"]: write_luts(opts["key"], *(os.path.join(d, f) for f in luts))
+            g += camera_graph(s["camOff"], camera_spots(s["events"], base, opts, s["dur"]), opts["rects"], opts["key"] and luts, color_matrix(s["cam"])); last = "mix"
         ai = ins.count("-i"); ins += ["-i", wav]
         g.append(f"[{last}]select='{select_expr(ps)}',setpts=N/({FPS}*TB)[v]")
         g.append(f"[{ai}:a]volume={gain:.2f}dB,alimiter=limit=0.84:level=0:latency=1,aformat=channel_layouts=stereo[voice]")
@@ -340,7 +403,7 @@ def render(d, out, opts):
         cmd = [exe, "-y", "-v", "error", "-nostdin", "-progress", "pipe:1", *ins, "-/filter_complex", graph, "-map", "[v]", "-map", f"[{am}]", "-r", str(FPS), *enc,
                "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-t", f"{total:.3f}", "-movflags", "+faststart", part]
         log = open(os.path.join(d, "_render.log"), "w+")
-        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log, text=True)
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log, text=True, cwd=d)
         for line in p.stdout:
             if line.startswith("out_time_us="):
                 try: t = int(line.split("=")[1]) / 1e6
@@ -357,7 +420,7 @@ def render(d, out, opts):
     finally:
         # also when it failed or was canceled: the sound alone is 700 MB an hour, and half a video sits in the videos folder
         if p and p.poll() is None: p.kill(); p.wait()
-        for f in (wav, graph, part): os.path.exists(f) and os.remove(f)
+        for f in (wav, graph, part, *(os.path.join(d, f) for f in luts)): os.path.exists(f) and os.remove(f)
 
 
 def canceled(*_):

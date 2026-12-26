@@ -7,6 +7,9 @@ import os from "node:os";
 import path from "node:path";
 import { registerTeachIpc } from "./teach";
 import { openLinksOutside } from "./links";
+import { findVm } from "./vm";
+import { camRect } from "../shared/teach";
+import { DEFAULTS } from "../shared/config";
 import { handlers, opened, sent, setOnSend } from "../../test/electron-stub";
 
 let pass = 0, fail = 0;
@@ -81,6 +84,26 @@ async function main() {
     ok(opened.join() === "https://go.dev/doc/,https://pkg.go.dev/", "web links open in the browser, a local file does not", opened.join());
     // the window that shows the pages has to use it
     ok(/installContextMenu\(win\);\s*openLinksOutside\(win\);/.test(fs.readFileSync("src/main/index.ts", "utf8")), "Studio's window is covered");
+  }
+
+  group("looking for a VM never asks for a password");
+  {
+    // the status line looks every 5 s; qemu:///system answers a full connection with a password dialog each time
+    const log = path.join(tmp, "virsh.log"); tool("virsh", `echo "$@" >> "${log}"\n`);
+    ok(findVm() === null, "no VM is running");
+    const asked = fs.readFileSync(log, "utf8");
+    ok(asked.includes("qemu:///session") && !asked.includes("qemu:///system"), "and only the user's own libvirt was asked", asked);
+  }
+
+  group("the camera sits where the Record tab puts it");
+  {
+    const dev = DEFAULTS.dev.rect, at = (s: any) => { const r = camRect(s, dev); return [r.x, r.y, r.w, r.h].join(); };
+    ok(at("br") === "1152,648,768,432", "bottom right is Dev's place", at("br"));
+    ok(at("tl") === "0,0,768,432" && at("bl") === "0,648,768,432" && at("tr") === "1152,0,768,432", "the other corners mirror it");
+    ok(at("full") === "0,0,1920,1080", "and full screen fills the picture");
+    const dir = session(); await call("teach:run", dir, "render");
+    const opts = JSON.parse(/--opts (\{.*\})/.exec(fs.readFileSync(uvLog, "utf8"))![1]);
+    ok(opts.spot === "br" && opts.rects.br.w === 768 && opts.key?.color === DEFAULTS.capture.key.color, "the render is told the place and the green screen", JSON.stringify(opts));
   }
 
   group("cancel");

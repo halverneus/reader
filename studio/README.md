@@ -86,6 +86,10 @@ Settings → **Run checks** tests all of the above.
    say "redo that", pause, and start the sentence again (or press *Redo that*). `recorder/teach_edit.py` (run by `uv`)
    then lists the cuts: flubs, long silences, and silent typing played fast. Untick any you disagree with, then *Make the video*
    writes an MP4 and an SRT to `post.renderDir`. The recordings are never changed. Uploading is by hand.
+   *Position* is where the camera starts: a corner (Dev's size and place from the Record tab) or full screen over the
+   background. While recording, *Move to…* (or F) switches between the two, and the video switches at the same moment. The
+   green screen is cut out of the preview and the video by the same key (Settings → Capture).
+   A page is listed when it has a video slot (a `youtube.com/embed/` iframe).
 
 Sessions live in `<recordingsRoot>/<Course>/<Week>/<Lesson>/<timestamp>/` with `session.json` (the take/event log),
 `Script.yml` (a copy), `voice/*.wav`, `desktop.mkv`, `cam.mkv`, and the post outputs.

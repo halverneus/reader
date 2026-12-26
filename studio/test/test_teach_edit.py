@@ -170,6 +170,45 @@ class ScreenMotion(unittest.TestCase):
             with self.assertRaises(SystemExit): self.scan(ffmpeg)
 
 
+class Camera(unittest.TestCase):
+    RECTS = {"full": {"x": 0, "y": 0, "w": 1920, "h": 1080}, "br": {"x": 1152, "y": 648, "w": 768, "h": 432}, "bl": {"x": 0, "y": 648, "w": 768, "h": 432}}
+    KEY = {"color": "#00ff01", "similarity": 0.4, "smoothness": 0.08, "spill": 0.5}
+    move = staticmethod(lambda t, to: {"kind": "cam", "to": to, "t": 1000 + t * 1000})
+
+    def spots(self, *evs): return T.camera_spots(list(evs), 1000, {"spot": "bl", "rects": self.RECTS}, 10)
+
+    def test_a_camera_that_never_moved_follows_the_setting(self):
+        self.assertEqual(self.spots(), {"bl": [(0, 300)]})
+        self.assertEqual(self.spots(self.move(0, "br")), {"bl": [(0, 300)]})
+
+    def test_moves_are_followed(self):
+        self.assertEqual(self.spots(self.move(0, "full"), self.move(2, "br"), self.move(8, "full")), {"full": [(0, 60), (240, 300)], "br": [(60, 240)]})
+
+    def test_the_key_takes_the_screen_and_leaves_the_person(self):
+        alpha = lambda *c: T.chroma_key(*c, self.KEY)[0]
+        self.assertEqual(alpha(0, 1, 0), 0)
+        for person in ((0.8, 0.6, 0.5), (0.1, 0.1, 0.1), (1, 1, 1), (0.1, 0.2, 0.6)): self.assertEqual(alpha(*person), 1)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "ffmpeg is not installed")
+    def test_the_video_shows_the_screen_where_the_green_was(self):
+        """A blue screen, a camera with a red block in front of green: full screen for a second, then the corner."""
+        with tempfile.TemporaryDirectory() as d:
+            cam, luts = os.path.join(d, "cam.mkv"), ["a.cube", "c.cube"]
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=0x00ff01:s=1920x1080:r=30:d=2,format=gbrp,drawbox=x=768:y=432:w=384:h=216:color=0xc83c32:t=fill,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
+                            "-c:v", "libx264", "-crf", "8", "-colorspace", "bt709", cam], check=True)
+            T.write_luts(self.KEY, *(os.path.join(d, f) for f in luts))
+            g = ["[0:v]fps=30:start_time=0,format=yuv420p[desk]"] + T.camera_graph(0, {"full": [(0, 30)], "br": [(30, 60)]}, self.RECTS, luts, T.color_matrix(cam))
+            g.append("[mix]select='eq(n,10)+eq(n,50)',scale=in_color_matrix=bt709,format=rgb24[v]")
+            r = subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=0x2040c0:s=1920x1080:r=30:d=2,scale=out_color_matrix=bt709,format=yuv420p", "-i", cam,
+                                "-filter_complex", ";".join(g), "-map", "[v]", "-fps_mode", "passthrough", "-f", "rawvideo", "-"], capture_output=True, cwd=d)
+        self.assertEqual(len(r.stdout), 2 * 1920 * 1080 * 3, r.stderr[-400:])
+        def px(frame, x, y): i = (frame * 1080 * 1920 + y * 1920 + x) * 3; return tuple(r.stdout[i:i + 3])
+        def like(got, want): self.assertTrue(all(abs(a - b) <= 6 for a, b in zip(got, want)), f"{got} is not {want}")
+        blue, red = (0x20, 0x40, 0xc0), (0xc8, 0x3c, 0x32)
+        like(px(0, 960, 540), red); like(px(0, 200, 200), blue); like(px(0, 1800, 1000), blue)
+        like(px(1, 1536, 864), red); like(px(1, 960, 540), blue); like(px(1, 1200, 700), blue)
+
+
 class RenderCleansUp(unittest.TestCase):
     """render() with the sound faked and a stand-in for the ffmpeg that writes the video."""
     def setUp(self):
