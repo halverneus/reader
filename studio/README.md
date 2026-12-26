@@ -89,6 +89,8 @@ Settings → **Run checks** tests all of the above.
    *Position* is where the camera starts: a corner (Dev's size and place from the Record tab) or full screen over the
    background. While recording, *Move to…* (or F) switches between the two, and the video switches at the same moment. The
    green screen is cut out of the preview and the video by the same key (Settings → Capture).
+   The mic meter (here and on the Record tab) shows dB below clipping: set the gain so your loudest speech peaks in the green
+   zone, -12 to -6 dB. It says how far to turn it.
    A page is listed when it has a video slot (a `youtube.com/embed/` iframe).
 
 Sessions live in `<recordingsRoot>/<Course>/<Week>/<Lesson>/<timestamp>/` with `session.json` (the take/event log),

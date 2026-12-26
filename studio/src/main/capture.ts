@@ -10,6 +10,7 @@ import { loadConfig, saveConfig } from "./config";
 import { broadcast } from "./index";
 import { kokoroState } from "./tts";
 import { findVm } from "./vm";
+import { micGain, MIC_WINDOW, type MicSample } from "../shared/mic";
 
 // system python on purpose: GStreamer's GObject-introspection bindings live there, not in brew's python
 const PYTHON = "/usr/bin/python3";
@@ -38,6 +39,7 @@ class Capture {
   private sources: Record<string, { status: string; detail: string }> = {};
   private thumbs: Record<string, string> = {};
   private meters: Record<string, { level: number; peak: number; at: number; clipAt: number }> = {};
+  private micLevels: MicSample[] = [];
   private frozenAt: Record<string, number> = {};
   private waiters: Waiter[] = [];
   private statusTimer?: NodeJS.Timeout;
@@ -107,6 +109,7 @@ class Capture {
         const prev = this.meters[m.src]; const now = Date.now();
         const peak = Math.pow(pk, 0.4);
         this.meters[m.src] = { level: Math.min(1, Math.pow(mag, 0.4)), peak: Math.min(1, prev && now - prev.at < 800 ? Math.max(prev.peak * 0.96, peak) : peak), at: now, clipAt: pk >= 0.99 ? now : prev?.clipAt ?? 0 };
+        if (m.src === "mic") { this.micLevels.push({ at: now, peak: pk, rms: mag }); while (now - this.micLevels[0].at >= MIC_WINDOW) this.micLevels.shift(); }
         break;
       }
       case "frozen": this.frozenAt[m.src] = Date.now(); this.onFreeze?.(m.src, m.reason, m.at ?? Date.now()); break;
@@ -177,7 +180,7 @@ class Capture {
       const s = this.sources[id] ?? { status: "off", detail: id === "desktop" && cfg.desktopMode === "portal" ? "pick the VM window" : "" };
       if (id === "mic") {
         const m = this.meters[id]; const stale = !m || now - m.at > 1500;
-        return { id, name: LABELS[id], kind: "audio" as const, level: stale ? 0 : m.level, peak: stale ? 0 : m.peak, clip: !!m && now - m.clipAt < 1500, status: s.status, detail: s.detail };
+        return { id, name: LABELS[id], kind: "audio" as const, level: stale ? 0 : m.level, peak: stale ? 0 : m.peak, clip: !!m && now - m.clipAt < 1500, gain: stale ? undefined : micGain(this.micLevels, now), status: s.status, detail: s.detail };
       }
       return { id, name: LABELS[id], kind: "video" as const, thumb: s.status === "live" || s.status === "starting" ? this.thumbs[id] : undefined, frozen: now - (this.frozenAt[id] ?? 0) < 3000, status: s.status, detail: s.detail };
     });

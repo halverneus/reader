@@ -9,6 +9,7 @@ import { registerTeachIpc } from "./teach";
 import { openLinksOutside } from "./links";
 import { findVm } from "./vm";
 import { camRect } from "../shared/teach";
+import { micGain } from "../shared/mic";
 import { DEFAULTS } from "../shared/config";
 import { handlers, opened, sent, setOnSend } from "../../test/electron-stub";
 
@@ -104,6 +105,21 @@ async function main() {
     const dir = session(); await call("teach:run", dir, "render");
     const opts = JSON.parse(/--opts (\{.*\})/.exec(fs.readFileSync(uvLog, "utf8"))![1]);
     ok(opts.spot === "br" && opts.rects.br.w === 768 && opts.key?.color === DEFAULTS.capture.key.color, "the render is told the place and the green screen", JSON.stringify(opts));
+  }
+
+  group("the mic meter says what to do about the gain");
+  {
+    const lin = (db: number) => Math.pow(10, db / 20);
+    // 10 s of speech peaking at `db`, with a pause every second over a -65 dB room
+    const talk = (db: number) => Array.from({ length: 200 }, (_, i) => (i % 20 < 5 ? { at: i * 50, peak: lin(-55), rms: lin(-65) } : { at: i * 50, peak: lin(db - (i % 7)), rms: lin(db - 15) }));
+    const say = (db: number) => micGain(talk(db), 9999);
+    ok(say(0).state === "clip", "full scale is clipping");
+    ok(say(-3).state === "hot" && say(-3).advice.includes("down about 6 dB"), "close to it is turned down", say(-3).advice);
+    ok(say(-9).state === "good", "the target is left alone", say(-9).advice);
+    ok(say(-24).state === "low" && say(-24).advice.includes("up about 15 dB"), "quiet is turned up", say(-24).advice);
+    ok(micGain(talk(-9).filter((s) => s.peak < 0.01), 9999).state === "silent", "a quiet room is not a quiet voice");
+    ok(micGain(Array.from({ length: 200 }, (_, i) => ({ at: i * 50, peak: lin(-20), rms: lin(-23) })), 9999).state === "silent", "nor is a steady hum");
+    ok(micGain(talk(0), 30000).state === "silent", "and an old clip is forgotten after ten seconds");
   }
 
   group("cancel");

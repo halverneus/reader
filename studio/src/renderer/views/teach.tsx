@@ -1,6 +1,7 @@
 // Teach: pick a lesson, record yourself teaching it from its page, then let the clean-up cut the flubs and the dead air.
 import { useEffect, useRef, useState } from "preact/hooks";
 import { setState, toast, useStore } from "../store";
+import { MicMeter } from "../components/mic-meter";
 import { KeyedMonitor } from "../components/sources";
 import { camRect, SPOTS, startSpot, type CamSpot } from "../../shared/teach";
 
@@ -106,8 +107,7 @@ export function TeachView() {
         </div>
         <div class="teach-mon">
           {desk.thumb || (t.camera && cam.thumb) ? <KeyedMonitor desk={desk.thumb} cam={t.camera ? cam.thumb : undefined} keyCfg={config?.capture?.key && { ...config.capture.key, enabled: t.greenScreen !== false }} rect={config?.dev?.rect && camRect(spot, config.dev.rect)} /> : <div class="thumb">no screen</div>}
-          <div class="meter" title="Microphone"><div class="fill" style={{ transform: "scaleX(" + (mic.level ?? 0) + ")" }} /><div class="peak" style={{ left: (mic.peak ?? 0) * 100 + "%" }} /></div>
-          {mic.clip && <span style="color:var(--rose);font-size:12px">Too loud: the mic is clipping</span>}
+          {mic.gain ? <MicMeter gain={mic.gain} /> : <span class="muted" style="font-size:12px">No sound from the microphone.</span>}
           {cap.message && <span class="muted" style="font-size:12px">{cap.message}</span>}
         </div>
         <fieldset class="teach-opts" disabled={!!rec}>

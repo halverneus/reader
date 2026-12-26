@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { useStore } from "../store";
+import type { MicGain } from "../../shared/mic";
+import { MicMeter } from "./mic-meter";
 
-interface SourceInfo { id?: string; name: string; kind: "video" | "audio"; thumb?: string; level?: number; peak?: number; clip?: boolean; frozen?: boolean; status?: string; detail?: string }
+interface SourceInfo { id?: string; name: string; kind: "video" | "audio"; thumb?: string; level?: number; peak?: number; clip?: boolean; gain?: MicGain; frozen?: boolean; status?: string; detail?: string }
 interface CaptureStatus { backend?: "gstreamer" | "obs"; connected: boolean; recording: boolean; message?: string; encoder?: string; needsPick?: boolean; sources: SourceInfo[]; kokoro: "down" | "starting" | "ready"; vm: string | null }
 interface KeyCfg { enabled: boolean; color: string; similarity: number; smoothness: number; spill: number }
 type DevPos = "home" | "left" | "hidden";
@@ -32,16 +34,17 @@ export function Sources({ devPos = "home" }: { devPos?: DevPos }) {
       </div>
       {st.message && <div class="muted" style="font-size:12px;padding:0 2px">{st.message}</div>}
       {backend !== "obs" && (thumb("desktop") || thumb("cam")) && <KeyedMonitor desk={thumb("desktop")} cam={thumb("cam")} keyCfg={config?.capture?.key} toggle rect={devPos === "hidden" || !config?.dev?.rect ? undefined : { ...config.dev.rect, x: devPos === "left" ? config.dev.leftX ?? 0 : config.dev.rect.x }} />}
-      {st.sources.map((s) => (
+      {st.sources.map((s) => (<>
         <div class="src" key={s.id ?? s.name}>
           <div class="thumb">{s.kind === "video" ? (s.thumb ? <img src={s.thumb} /> : "no signal") : <Meter level={s.level ?? 0} peak={s.peak ?? 0} />}{s.frozen && <div class="frozen">FROZEN</div>}</div>
           <div class="info">
             <b>{s.name}{s.clip && <span class="chip" style="margin-left:6px;border-color:var(--rose);color:var(--rose);font-size:10px">CLIP</span>}</b>
             <span class="muted" style={s.status === "error" ? "color:var(--rose)" : ""}>{s.detail || (s.kind === "video" ? "video" : "audio")}</span>
-            {s.kind === "audio" && <div class="meter"><div class="fill" style={{ transform: `scaleX(${s.level ?? 0})` }} /><div class="peak" style={{ left: `${(s.peak ?? 0) * 100}%` }} /></div>}
+            {s.kind === "audio" && !s.gain && <div class="meter"><div class="fill" style={{ transform: `scaleX(${s.level ?? 0})` }} /><div class="peak" style={{ left: `${(s.peak ?? 0) * 100}%` }} /></div>}
           </div>
         </div>
-      ))}
+        {s.gain && <MicMeter gain={s.gain} />}
+      </>))}
     </div>
   );
 }
