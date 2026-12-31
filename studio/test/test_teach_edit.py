@@ -150,6 +150,34 @@ class RedoCuts(unittest.TestCase):
         self.assertAlmostEqual(a, words[3]["s"] - 0.4); self.assertAlmostEqual(b, c["to"] - 0.2)
 
 
+class WordTimes(unittest.TestCase):
+    """The speech model gives numpy numbers. Comparing those gives a numpy bool, which JSON refuses: a "redo that" without
+    pauses around it and without a matching retake lost the whole analysis (Week 02, 2026-12-31)."""
+    def test_times_are_plain_numbers(self):
+        class NpFloat(float):
+            def __add__(self, o): return NpFloat(float(self) + float(o))
+            __radd__ = __add__
+            def __round__(self, n=None): return NpFloat(round(float(self), n))
+        word = mock.Mock(word=" redo", start=NpFloat(0.5), end=NpFloat(0.8))
+        fw = mock.MagicMock(); fw.WhisperModel.return_value.transcribe.return_value = ([mock.Mock(words=[word])], None)
+        with mock.patch.dict(sys.modules, {"faster_whisper": fw}), mock.patch.object(T, "say"):
+            w, = T.transcribe([0] * T.SR * 2, [(0.2, 1.5)], {"model": "x"})
+        self.assertIs(type(w["s"]), float); self.assertIs(type(w["e"]), float)
+
+    def heard(self, *segments):
+        segs = [mock.Mock(words=[mock.Mock(word=" " + w, start=a, end=b) for w, a, b in s]) for s in segments]
+        fw = mock.MagicMock(); fw.WhisperModel.return_value.transcribe.return_value = (segs, None)
+        with mock.patch.dict(sys.modules, {"faster_whisper": fw}), mock.patch.object(T, "say"):
+            return " ".join(w["w"] for w in T.transcribe([0] * T.SR * 5, [(0.2, 4.0)], {"model": "x"}))
+
+    def test_an_invented_sentence_is_dropped(self):
+        real = [("And", 0, 0.5), ("42", 0.5, 0.8)]
+        self.assertEqual(self.heard(real, [("start", 1.5, 1.52), ("with", 1.52, 1.8), ("the", 1.8, 1.8), ("redo", 1.8, 1.8), ("that", 1.8, 1.8)]), "And 42")
+
+    def test_a_quick_word_or_two_is_not(self):
+        self.assertEqual(self.heard([("we're", 0, 0.2), ("going", 0.2, 0.2), ("to", 0.2, 0.2), ("do", 0.2, 0.4), ("it", 0.4, 0.6)], [("redo", 1, 1.2), ("that", 1.2, 1.2)]), "we're going to do it redo that")
+
+
 class ScreenMotion(unittest.TestCase):
     def scan(self, ffmpeg):
         """motion() with this Python source standing in for ffmpeg."""

@@ -97,9 +97,12 @@ def transcribe(a, spans, opts):
         segs, _ = model.transcribe(clip, language="en", word_timestamps=True, condition_on_previous_text=False, vad_filter=False, beam_size=5,
                                    hotwords="redo that", no_speech_threshold=0.8)
         for g in segs:
+            # a clip ending in near-silence makes Whisper invent a sentence there ("I'm going to start with the redo that"), and
+            # that cut real video. It has no sound to place the words on, so most of them last no time at all
+            if len(g.words or []) >= 3 and 2 * sum(float(w.end - w.start) <= 0.02 for w in g.words) >= len(g.words): continue
             for w in g.words or []:
-                t = w.word.strip()
-                if t: words.append({"w": t, "s": round(max(s, s0 + w.start), 3), "e": round(min(e + 0.1, s0 + w.end), 3), "u": i})
+                t, x, y = w.word.strip(), float(w.start), float(w.end)   # numpy numbers: comparing them gives bools JSON cannot write
+                if t: words.append({"w": t, "s": round(max(s, s0 + x), 3), "e": round(min(e + 0.1, s0 + y), 3), "u": i})
         if i % 5 == 0: say(f"listening {e / 60:.1f} of {total / 60:.1f} min", 0.15 + 0.75 * e / total)
     return words
 
